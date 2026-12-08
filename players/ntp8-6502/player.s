@@ -285,6 +285,19 @@ all_uploaded:
     jmp upload_failed
 :
     jsr reserve_memory
+    lda needs_retarget
+    beq assist_ready
+    ldx slot_offset
+    lda #1
+    sta assist_active
+    lda #4
+    sta GLU+$0a,x
+    lda GLU+9,x
+    and #8
+    bne assist_ready
+    PRINT retarget_error_msg
+    jmp stop
+assist_ready:
     lda direct_verify
     beq no_verify_msg
     PRINT verified_msg
@@ -556,12 +569,9 @@ restart_ctl:
     beq restart_done
     ; A type-1 pair alternates the same wave; a type-2/6 pair
     ; starts its separate ideal sustain in free-run after attack.
-    ldx track
-    lda sounding,x
-    tax
     lda inst_kind,x
-    cmp #1
-    bne sustain_ctl
+    cmp #7
+    beq sustain_ctl
     lda #7
     bne emit_partner_ctl
 sustain_ctl:
@@ -683,6 +693,14 @@ stop:
     sta GLU+3,x
     jsr disarm_timer
     jsr halt_all
+    lda assist_active
+    beq assist_disabled
+    ldx slot_offset
+    lda #8
+    sta GLU+$0a,x
+    lda #0
+    sta assist_active
+assist_disabled:
     lda allocated
     beq stopped
     jsr MLI
@@ -996,7 +1014,7 @@ pending: .byte 0
 timeout: .byte 0
 cleanup_timeout: .byte 0
 allow_stale: .byte 0
-prompt: .byte 13,"NINJAPLAY M5F1 - MB/DOC SLOT 1-7?",13,0
+prompt: .byte 13,"NINJAPLAY M5F2 - MB/DOC SLOT 1-7?",13,0
 warning: .byte "SHARED; MB IOSEL + DEVSEL SAME SLOT.",13,"STOPS ALL DOC VOICES; OVERWRITES SAMPLE RAM.",13,"RESERVES CANDIDATE T1. NO OTHER TIMER USER.",13,"Y TO PLAY:",13,0
 left_msg: .byte "LEFT T1 CANDIDATE.",13,0
 right_msg: .byte "RIGHT T1 CANDIDATE.",13,0
@@ -2113,6 +2131,21 @@ path_ready:
     bcc :+
     jmp close_format
 :
+    lda needs_retarget
+    beq capability_ok
+    ldx slot_offset
+    lda GLU+$0d,x
+    cmp #$d1
+    bne capability_missing
+    lda GLU+9,x
+    and #4
+    bne capability_ok
+capability_missing:
+    jsr close_file
+    PRINT retarget_required_msg
+    sec
+    rts
+capability_ok:
     ; First pass checks every sample before any DOC or VIA write.
     jsr validate_sample_stream
     bcc :+
@@ -2231,6 +2264,8 @@ released:
 :
 .endmacro
 validate_song:
+    lda #0
+    sta needs_retarget
     ldx #5
 header_check:
     cpx #7
@@ -2279,10 +2314,14 @@ validate_inst:
     lda song+13,x
     sta inst_kind,y
     beq one_shot
+    cmp #4
+    beq one_shot
     cmp #5
     beq free_wave
     cmp #7
     beq sustain_record
+    cmp #3
+    beq nonideal_sustain
     cmp #1
     beq same_pair
     cmp #2
@@ -2294,18 +2333,32 @@ attack_pair:
     jmp invalid
 :
     lda song+20,x
+    cmp #3
+    beq retarget_pair
     REQUIRE_EQ 7
+    lda #6
+    bne paired_control
+retarget_pair:
+    lda #1
+    sta needs_retarget
+    lda #14
+paired_control:
+    pha
     tya
     clc
     adc #1
     sta inst_partner,y
-    bne pair_ctl
+    pla
+    bne save_ctl
 same_pair:
     tya
     sta inst_partner,y
 pair_ctl:
     lda #6
     bne save_ctl
+nonideal_sustain:
+    lda #1
+    sta needs_retarget
 sustain_record:
     cpy #2
     bcs :+
@@ -2521,7 +2574,10 @@ cell_check:
     tay
     lda inst_kind,y
     cmp #7
+    beq bad_sustain_cell
+    cmp #3
     bne :+
+bad_sustain_cell:
     jmp invalid
 :
     jsr get_byte
@@ -2539,9 +2595,13 @@ long_skip_51:
     bcs long_skip_52
     jmp cell_done
 long_skip_52:
-    cpx #9
-    bcs long_skip_53
+    cpx #8
+    bne :+
     jmp invalid
+:
+    cpx #9
+    bne long_skip_53
+    jmp cell_done
 long_skip_53:
     cpx #14
     bcs long_skip_54
@@ -2866,3 +2926,8 @@ pattern_end_hi: .byte 0
 file_open: .byte 0
 ideal_wave: .byte 0
 zero_run: .byte 0
+
+needs_retarget: .byte 0
+assist_active: .byte 0
+retarget_required_msg: .byte "THIS SONG NEEDS DOC DIRECT A2.",13,0
+retarget_error_msg: .byte "DOC RETARGET ENABLE FAILED.",13,0

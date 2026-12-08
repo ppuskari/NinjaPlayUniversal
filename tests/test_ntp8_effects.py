@@ -4,7 +4,8 @@ from test_ntp8_file import run
 def main():
     program=pathlib.Path(sys.argv[1]).read_bytes()
     song=pathlib.Path(sys.argv[2]).read_bytes()
-    m=run(program,song)
+    retarget=pathlib.Path(sys.argv[2]).name=='RETARGET.NTP'
+    m=run(program,song,direct=retarget,assist=retarget)
     ref=subprocess.run([sys.argv[3],sys.argv[2]],text=True,capture_output=True,check=True)
     c=[tuple(map(int,l.split())) for l in ref.stdout.splitlines()]
     # ignore timer oscillator and initial/final global HALT outside music.
@@ -54,6 +55,19 @@ def main():
         assert not any(160<=r<192 and not v&1 for r,v in rejected.events)
         assert not rejected.opened and rejected.handler is None
         print('Large staged file, 32 KiB physical waveform and post-consent short-read cleanup PASS')
+    if retarget:
+        assert m.assist_commands==[4,8] and not m.assist_enabled
+        assert m.direct_reads==sum(lengths)
+        assert any(r==0xa0 and v==0x1e for r,v in m.events)
+        assert any(r==0xa1 and v==0x17 for r,v in m.events)
+        assert any(r==0xa2 and v==0x0e for r,v in m.events)
+        refused=run(program,song,direct=True)
+        assert not refused.writes and not refused.vwrites
+        assert not refused.opened and refused.handler is None
+        failed=run(program,song,direct=True,assist=True,assist_fail=True)
+        assert failed.assist_commands==[4,8] and not failed.assist_enabled
+        assert not any(160<=r<192 and not v&1 for r,v in failed.events)
+        print('A2 capability negotiation, type2/3 and type6/3 register sequence, explicit disable and fail-closed gate PASS')
     extra=4 if pathlib.Path(sys.argv[2]).name=='EXTENDED.NTP' else 0
     assert m.acks==int(ref.stderr.strip())+extra,(m.acks,ref.stderr)
     assert m.t1_events==m.acks+1

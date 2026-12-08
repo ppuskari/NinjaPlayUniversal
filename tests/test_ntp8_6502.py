@@ -4,7 +4,7 @@ import sys
 from py65.devices.mpu6502 import MPU
 
 class Memory:
-    def __init__(self, program, signature=True, mode=0xa2, keys=(0xb4,0xd9), e1=True, direct=False, bad_readback=False):
+    def __init__(self, program, signature=True, mode=0xa2, keys=(0xb4,0xd9), e1=True, direct=False, bad_readback=False, assist=False, assist_fail=False):
         self.ram=bytearray(65536)
         self.ram[0x2000:0x2000+len(program)]=program
         self.ram[0xfded]=0x60 # COUT RTS, no ROM image needed
@@ -13,6 +13,7 @@ class Memory:
         self.mode=mode
         self.e1=e1
         self.direct=direct;self.bad_readback=bad_readback
+        self.assist=assist;self.assist_fail=assist_fail;self.assist_enabled=False;self.assist_commands=[]
         self.direct_valid=False;self.direct_result=0;self.direct_reads=0;self.direct_pending=0
         self.reg=bytearray(256)
         self.wave=bytearray(65536)
@@ -27,6 +28,7 @@ class Memory:
             return (68,79,67,17,self.mode)[addr-0xc0c4] if self.sig else 0
         if self.direct:
             if addr==0xc0cd:return 0xd1
+            if addr==0xc0c9:return 0x10|(4 if self.assist else 0)|(8 if self.assist_enabled else 0)
             if addr==0xc0ca:
                 if self.direct_pending:
                     self.direct_pending-=1
@@ -40,7 +42,12 @@ class Memory:
         return self.ram[addr]
     def __setitem__(self,addr,x):
         if self.direct and addr==0xc0ca:
-            if x==2:self.direct_valid=False;self.direct_reads=0
+            if x==4 and self.assist:
+                self.assist_commands.append(x)
+                self.assist_enabled=not self.assist_fail
+            elif x==8 and self.assist:
+                self.assist_commands.append(x);self.assist_enabled=False
+            elif x==2:self.direct_valid=False;self.direct_reads=0
             elif x==1:
                 self.direct_result=self.wave[self.ptr]^(1 if self.bad_readback else 0)
                 self.direct_valid=True;self.direct_reads+=1;self.direct_pending=2
