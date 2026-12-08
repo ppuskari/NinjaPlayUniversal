@@ -4,7 +4,7 @@ class Mem:
     def __init__(self,program,source,fail=False):
         self.ram=bytearray(65536);self.ram[0x2000:0x2000+len(program)]=program
         self.ram[0xfded]=self.ram[0xfdda]=0x60
-        self.source=source;self.pos=0;self.keys=[ord(c)|128 for c in "/OTHER/SONG.NTP\rAA"]
+        self.source=source;self.pos=0;self.keys=[ord(c)|128 for c in "/OTHER/SONG.NTP\r"]
         self.seq=0;self.ack=0;self.result=0;self.arg=bytearray(4);self.upload=bytearray()
         self.commands=[];self.ops=[];self.opened=False;self.owned=False;self.fail=fail
         self.size=0;self.path=None
@@ -60,7 +60,9 @@ class Mem:
         c.sp=(sp+2)&255;c.pc=(ret+4)&65535;return True
 def run(program,src,fail=False):
     m=Mem(program,src,fail);c=MPU(memory=m,pc=0x2000)
+    key_entry=0x2000+program.index(bytes.fromhex("ad00c010fb2c10c0297f60"))
     for i in range(8000000):
+        if c.pc==key_entry and not m.keys:m.keys.append(0xc1)
         if c.pc==0xbf00:
             if not m.mli(c):
                 assert m.commands==[0x30,0x31,0x32,0x34],m.commands
