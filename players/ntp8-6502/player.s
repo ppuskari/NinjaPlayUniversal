@@ -1014,7 +1014,7 @@ pending: .byte 0
 timeout: .byte 0
 cleanup_timeout: .byte 0
 allow_stale: .byte 0
-prompt: .byte 13,"NINJAPLAY M5F2A - MB/DOC SLOT 1-7?",13,0
+prompt: .byte 13,"NINJAPLAY M6A - MB/DOC SLOT 1-7?",13,0
 warning: .byte "SHARED; MB IOSEL + DEVSEL SAME SLOT.",13,"STOPS ALL DOC VOICES; OVERWRITES SAMPLE RAM.",13,"RESERVES CANDIDATE T1. NO OTHER TIMER USER.",13,"Y TO PLAY:",13,0
 left_msg: .byte "LEFT T1 CANDIDATE.",13,0
 right_msg: .byte "RIGHT T1 CANDIDATE.",13,0
@@ -1024,7 +1024,7 @@ cleanup_msg: .byte "T1 CLEANUP TIMEOUT; IRQ DISABLED.",13,0
 alloc_msg: .byte "PRODOS IRQ ALLOCATION FAILED.",13,0
 timeout_msg: .byte "VIA IRQ TIMEOUT. CHECK SHARED/IOSEL.",13,0
 dealloc_failed_msg: .byte "IRQ DEALLOCATION FAILED. RESET REQUIRED.",13,0
-playing_msg: .byte "PLAYING NTP V0. ESC STOPS.",13,0
+playing_msg: .byte "PLAYING NTP. ESC STOPS.",13,0
 missing: .byte "NO DOC V1 MIRROR IN SHARED MODE.",13,0
 bad_read: .byte "DOC E1 READBACK FAILED.",13,0
 done_msg: .byte "DOC STOPPED.",13,0
@@ -1134,9 +1134,14 @@ halt_pair:
     tay
     lda #3
     jsr doc_write
+    ldx track
+    lda track_pair,x
+    beq halt_single
     iny
     lda #3
     jmp doc_write
+halt_single:
+    rts
 effects_tick:
     lda #0
     sta track
@@ -2035,8 +2040,19 @@ path_ready:
     bcc :+
     jmp disk_error
 :
+    lda #0
+    sta file_pos
+    sta file_pos+1
+    sta file_pos+2
+    sta source_version
+    sta stream_required
     lda #1
     sta file_open
+    ldx #3
+init_pairs:
+    sta track_pair,x
+    dex
+    bpl init_pairs
     lda file_ref
     sta eof_ref
     sta read_ref
@@ -2089,7 +2105,7 @@ path_ready:
     bne :+
     jmp score_invalid
 :
-    ; Header + orders + pattern bytes; 31 records fit in one header page.
+    ; Header + orders + pattern bytes; 31 normalized records fit in one page.
     lda song+6
     asl
     asl
@@ -2098,6 +2114,7 @@ path_ready:
     sbc song+6
     clc
     adc #13
+    sta normalized_header
     clc
     adc song+8
     sta score_lo
@@ -2114,21 +2131,56 @@ path_ready:
     bcc :+
     jmp score_invalid
 :
+    lda song+4
+    sta source_version
+    cmp #3
+    bcc :+
+    jmp close_format
+:
+    lda song+5
+    cmp #4
+    beq :+
+    jmp close_format
+:
+    lda #9
+    sta header_loaded
+    lda source_version
+    beq read_score_body
+    jsr normalize_header
+    bcc :+
+    lda stream_required
+    beq version_format
+    jsr close_file
+    PRINT stream_required_msg
+    sec
+    rts
+version_format:
+    jmp close_format
+:
+    lda normalized_header
+    sta header_loaded
+read_score_body:
     sec
     lda score_lo
-    sbc #9
+    sbc header_loaded
     sta request
     lda score_hi
     sbc #0
     sta request+1
-    lda #<(song+9)
+    lda header_loaded
     sta read_addr
-    lda #>(song+9)
+    lda #>song
     sta read_addr+1
     jsr read_exact
     bcc :+
     jmp close_format
 :
+    lda file_pos
+    sta mark_pos
+    lda file_pos+1
+    sta mark_pos+1
+    lda file_pos+2
+    sta mark_pos+2
     jsr validate_song
     bcc :+
     jmp close_format
@@ -2153,12 +2205,6 @@ capability_ok:
     bcc :+
     jmp close_format
 :
-    lda score_lo
-    sta mark_pos
-    lda score_hi
-    sta mark_pos+1
-    lda #0
-    sta mark_pos+2
     jsr MLI
     .byte $ce
     .word mark_params
@@ -2512,11 +2558,11 @@ header_done:
     jmp invalid
 :
     ; 24-bit exact EOF = resident score + all sample payload bytes.
-    lda score_lo
+    lda mark_pos
     sta file_total
-    lda score_hi
+    lda mark_pos+1
     sta file_total+1
-    lda #0
+    lda mark_pos+2
     sta file_total+2
     ldy #1
 sum_samples:
@@ -2555,6 +2601,8 @@ order_read:
     inx
     cpx song+8
     bne order_check
+    lda #0
+    sta check_track
     lda pattern_lo
     sta read_cell+1
     lda pattern_hi
@@ -2580,10 +2628,15 @@ cell_check:
     cmp #7
     beq bad_sustain_cell
     cmp #3
-    bne :+
+    beq bad_sustain_cell
+    ldx check_track
+    lda track_pair,x
+    bne cell_pair_ok
+    lda inst_partner,y
+    beq cell_pair_ok
 bad_sustain_cell:
     jmp invalid
-:
+cell_pair_ok:
     jsr get_byte
     sta effect
     jsr get_byte
@@ -2672,6 +2725,10 @@ bad_arp_check:
     pla
     jmp invalid
 cell_done:
+    inc check_track
+    lda check_track
+    and #3
+    sta check_track
     lda read_cell+1
     cmp pattern_end_lo
     beq check_end_high
@@ -2742,7 +2799,7 @@ mark_pos: .byte 0,0,0
 file_prompt: .byte "NTP PATH (RETURN = TONES.NTP ON TEST DISK):",13,0
 loaded_msg: .byte "NTP LOADED AND VALIDATED.",13,0
 mem_error: .byte "NOT ENOUGH FREE MAIN RAM.",13,0
-format_msg: .byte "UNSUPPORTED OR DAMAGED NTP V0 FILE.",13,0
+format_msg: .byte "UNSUPPORTED OR DAMAGED NTP FILE.",13,0
 io_msg: .byte "PRODOS MLI $",0
 io_code_msg: .byte " ERROR $",0
 press_key: .byte "PRESS ANY KEY TO RETURN.",13,0
@@ -2834,6 +2891,16 @@ read_exact:
     lda transferred+1
     cmp request+1
     bne read_failed
+    clc
+    lda file_pos
+    adc request
+    sta file_pos
+    lda file_pos+1
+    adc request+1
+    sta file_pos+1
+    lda file_pos+2
+    adc #0
+    sta file_pos+2
     clc
     rts
 read_failed:
@@ -2935,3 +3002,129 @@ needs_retarget: .byte 0
 assist_active: .byte 0
 retarget_required_msg: .byte "THIS SONG NEEDS DOC DIRECT A2.",13,0
 retarget_error_msg: .byte "DOC RETARGET ENABLE FAILED.",13,0
+
+; v1/v2 disk headers are normalized into the validated v0 resident
+; representation. No file changes; mark_pos retains the original byte
+; offset of the sample payload, including names and longer records.
+normalize_header:
+    lda source_version
+    cmp #2
+    bne norm_tracks
+    jsr skip_name
+    bcs norm_error_near
+norm_tracks:
+    lda #0
+    sta norm_index
+norm_track:
+    lda source_version
+    clc
+    adc #1
+    jsr read_header_bytes
+    bcs norm_error_near
+    ldx norm_index
+    lda STAGE
+    sta song+9,x
+    lda source_version
+    cmp #2
+    bne next_norm_track
+    ; Resident preview preserves canonical oscillator mapping, including
+    ; explicit single oscillators; reject other mappings rather than alias.
+    lda STAGE+2
+    and #$7f
+    sta norm_tmp
+    txa
+    asl
+    cmp norm_tmp
+    bne norm_error_near
+    lda STAGE+2
+    asl
+    lda #0
+    rol
+    sta track_pair,x
+next_norm_track:
+    inc norm_index
+    lda norm_index
+    cmp #4
+    bne norm_track
+    lda #0
+    sta norm_index
+    lda #13
+    sta norm_dest
+norm_inst:
+    lda #14
+    jsr read_header_bytes
+    bcs norm_error_near
+    lda STAGE
+    cmp #8
+    bcc :+
+    lda #1
+    sta stream_required
+    bne norm_error_near
+:
+    lda STAGE+3
+    bne norm_error_near
+    ldx norm_dest
+    lda STAGE
+    sta song,x
+    lda STAGE+1
+    sta song+1,x
+    lda STAGE+2
+    sta song+2,x
+    lda STAGE+10
+    sta song+3,x
+    lda STAGE+11
+    sta song+4,x
+    lda STAGE+12
+    sta song+5,x
+    lda STAGE+13
+    sta song+6,x
+    lda source_version
+    cmp #2
+    bne next_norm_inst
+    jsr skip_name
+    bcs norm_error_near
+next_norm_inst:
+    clc
+    lda norm_dest
+    adc #7
+    sta norm_dest
+    inc norm_index
+    lda norm_index
+    cmp song+6
+    bne norm_inst
+    lda #0
+    sta song+4
+    clc
+    rts
+norm_error_near:
+    sec
+    rts
+skip_name:
+    lda #1
+    jsr read_header_bytes
+    bcs norm_error_near
+    lda STAGE
+    beq empty_name
+    jmp read_header_bytes
+empty_name:
+    clc
+    rts
+read_header_bytes:
+    sta request
+    lda #0
+    sta request+1
+    sta read_addr
+    lda #>STAGE
+    sta read_addr+1
+    jmp read_exact
+source_version: .byte 0
+normalized_header: .byte 0
+header_loaded: .byte 0
+file_pos: .byte 0,0,0
+track_pair: .byte 1,1,1,1
+check_track: .byte 0
+norm_index: .byte 0
+norm_dest: .byte 0
+norm_tmp: .byte 0
+stream_required: .byte 0
+stream_required_msg: .byte "STREAMED INSTRUMENT NEEDS M6C.",13,0

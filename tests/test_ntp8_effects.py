@@ -4,7 +4,7 @@ from test_ntp8_file import run
 def main():
     program=pathlib.Path(sys.argv[1]).read_bytes()
     song=pathlib.Path(sys.argv[2]).read_bytes()
-    retarget=pathlib.Path(sys.argv[2]).name=='RETARGET.NTP'
+    retarget=pathlib.Path(sys.argv[2]).name in ('RETARGET.NTP','V2PAIR.NTP')
     m=run(program,song,direct=retarget,assist=retarget)
     ref=subprocess.run([sys.argv[3],sys.argv[2]],text=True,capture_output=True,check=True)
     c=[tuple(map(int,l.split())) for l in ref.stdout.splitlines()]
@@ -14,13 +14,21 @@ def main():
         a=[(r,v) for r,v in m.events if r<224 and r%32==osc]
         b=[(r,v) for r,v in c if r<224 and r%32==osc]
         assert a==b,(osc,len(a),len(b),next(((i,x,y) for i,(x,y) in enumerate(zip(a,b)) if x!=y),None))
-    lengths=[int.from_bytes(song[14+7*i:16+7*i],'little') for i in range(song[6])]
+    v=song[4];pos=9
+    if v==2:pos+=1+song[pos]
+    pos+=song[5]*(1+bool(v)+(v==2))
+    lengths=[];pages=[]
+    for i in range(song[6]):
+        lengths.append(int.from_bytes(song[pos+1:pos+(4 if v else 3)],'little'))
+        pages.append(song[pos+(12 if v else 5)]*256)
+        pos+=14 if v else 7
+        if v==2:pos+=1+song[pos]
     start=len(song)-sum(lengths)
     for i,n in enumerate(lengths):
-        page=song[18+7*i]*256
+        page=pages[i]
         assert m.wave[page:page+n]==song[start:start+n],(i,page,n)
         start+=n
-    if pathlib.Path(sys.argv[2]).name in ('MULTI.NTP','SINE.NTP','SIZED.NTP','PAIRED.NTP','PACKED.NTP','LARGE.NTP'):
+    if pathlib.Path(sys.argv[2]).name in ('MULTI.NTP','SINE.NTP','SIZED.NTP','PAIRED.NTP','PACKED.NTP','LARGE.NTP','V1SIZED.NTP','V2SIZED.NTP'):
         d=run(program,song,direct=True)
         assert d.events==m.events and d.direct_reads==sum(lengths),(d.direct_reads,len(d.events),len(m.events),d.ptr,d.direct_result)
         assert d.wave==m.wave
