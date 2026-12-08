@@ -4,7 +4,7 @@ import sys
 from py65.devices.mpu6502 import MPU
 
 class Memory:
-    def __init__(self, program, signature=True, mode=0xa2, keys=(0xb4,0xd9), e1=True):
+    def __init__(self, program, signature=True, mode=0xa2, keys=(0xb4,0xd9), e1=True, direct=False, bad_readback=False):
         self.ram=bytearray(65536)
         self.ram[0x2000:0x2000+len(program)]=program
         self.ram[0xfded]=0x60 # COUT RTS, no ROM image needed
@@ -12,6 +12,8 @@ class Memory:
         self.sig=signature
         self.mode=mode
         self.e1=e1
+        self.direct=direct;self.bad_readback=bad_readback
+        self.direct_valid=False;self.direct_result=0;self.direct_reads=0;self.direct_pending=0
         self.reg=bytearray(256)
         self.wave=bytearray(65536)
         self.ctrl=0;self.ptr=0
@@ -23,19 +25,35 @@ class Memory:
             return 0
         if addr in (0xc0c4,0xc0c5,0xc0c6,0xc0c7,0xc0c8):
             return (68,79,67,17,self.mode)[addr-0xc0c4] if self.sig else 0
+        if self.direct:
+            if addr==0xc0cd:return 0xd1
+            if addr==0xc0ca:
+                if self.direct_pending:
+                    self.direct_pending-=1
+                    return 0x80
+                return 0x10 if self.direct_valid else 0
+            if addr==0xc0cb:return self.direct_result
         if addr==0xc0c1:
             v = self.wave[self.ptr] if self.ctrl&64 else (0 if self.ptr==0xe1 and not self.e1 else self.reg[self.ptr&255])
             if self.ctrl&32:self.ptr=(self.ptr+1)&65535
             return v
         return self.ram[addr]
     def __setitem__(self,addr,x):
+        if self.direct and addr==0xc0ca:
+            if x==2:self.direct_valid=False;self.direct_reads=0
+            elif x==1:
+                self.direct_result=self.wave[self.ptr]^(1 if self.bad_readback else 0)
+                self.direct_valid=True;self.direct_reads+=1;self.direct_pending=2
+            return
         if 0xc0c0<=addr<=0xc0c3:
             self.writes.append((addr,x))
             if addr==0xc0c0:self.ctrl=x
             elif addr==0xc0c2:self.ptr=(self.ptr&0xff00)|x
             elif addr==0xc0c3:self.ptr=(self.ptr&255)|(x<<8)
             else:
-                if self.ctrl&64:self.wave[self.ptr]=x
+                if self.ctrl&64:
+                    self.wave[self.ptr]=x
+                    if self.direct:self.direct_pending=2
                 else:
                     self.reg[self.ptr&255]=x
                     self.events.append((self.ptr&255,x))

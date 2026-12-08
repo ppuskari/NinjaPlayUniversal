@@ -169,25 +169,93 @@ start:
     jmp stop
 upload:
     ldx slot_offset
-    ; NMOS 6502 STA abs,X performs a dummy read of the GLU data port.
-    ; Auto-increment on that read skips every even waveform address.
-    ; Patch the low operand of an unindexed absolute store instead.
     txa
     ora #$81
     sta wave_store+1
+    lda #0
+    sta direct_verify
+    lda GLU+$0d,x
+    cmp #$d1
+    bne upload_begin
+    lda #1
+    sta direct_verify
+    jsr wait_transport
+    bcc :+
+    jmp upload_failed
+:
+    lda #2
+    sta GLU+$0a,x
+upload_begin:
+    lda #1
+    sta upload_inst
+upload_page:
     lda #$65
     sta GLU,x
     lda #0
     sta GLU+2,x
-    lda song+18
+    ldy upload_inst
+    lda inst_page,y
     sta GLU+3,x
     ldy #0
 copy_wave:
     lda song,y
 wave_store:
     sta GLU+1
+    lda direct_verify
+    beq upload_next_byte
+    jsr wait_transport
+    bcc upload_next_byte
+    jmp upload_failed
+upload_next_byte:
     iny
     bne copy_wave
+    lda direct_verify
+    beq next_upload_page
+    lda #$45
+    sta GLU,x
+    lda copy_wave+1
+    sta verify_wave+1
+    lda copy_wave+2
+    sta verify_wave+2
+    ldy #0
+verify_byte:
+    tya
+    sta GLU+2,x
+    lda #1
+    sta GLU+$0a,x
+    jsr wait_transport
+    bcc :+
+    jmp upload_failed
+:
+    lda GLU+$0a,x
+    and #$10
+    bne :+
+    jmp upload_failed
+:
+    lda GLU+$0b,x
+verify_wave:
+    cmp song,y
+    beq :+
+    jmp upload_failed
+:
+    iny
+    bne verify_byte
+next_upload_page:
+    inc copy_wave+2
+    inc upload_inst
+    lda song+6
+    cmp upload_inst
+    bcc all_uploaded
+    jmp upload_page
+all_uploaded:
+    lda direct_verify
+    beq no_verify_msg
+    PRINT verified_msg
+    jmp upload_done
+no_verify_msg:
+    PRINT legacy_msg
+upload_done:
+    ldx slot_offset
     lda #$05
     sta GLU,x
     lda #0
@@ -216,7 +284,6 @@ clear_tracks:
     sta delayed_note,x
     dex
     bpl clear_tracks
-    jsr setup_tune
     lda #6
     sta speed
     lda #0
@@ -262,7 +329,6 @@ remember:
     ldx track
     lda instrument
     beq recall
-    lda #1
     sta selected,x
 recall:
     lda effect
@@ -304,7 +370,8 @@ gain:
     ldx track
     lda instrument
     beq gain_effect
-    lda song+16
+    tay
+    lda inst_vol,y
     sta tr_vol,x
 gain_effect:
     lda effect
@@ -366,7 +433,7 @@ normal_note:
     jmp next_track
 start_note:
     ldx track
-    lda #1
+    lda selected,x
     sta sounding,x
     jsr note_period
     jsr write_freq
@@ -375,7 +442,10 @@ restart_voice:
     clc
     adc #$80
     tay
-    lda song+18
+    ldx track
+    lda sounding,x
+    tax
+    lda inst_page,x
     jsr doc_write
     lda osc
     clc
@@ -496,7 +566,14 @@ seek_order:
 seek_valid:
     jsr select_pattern
     jmp next_row
+upload_failed:
+    PRINT upload_error_msg
 stop:
+    ldx slot_offset
+    lda #$05
+    sta GLU,x
+    lda #0
+    sta GLU+3,x
     jsr disarm_timer
     jsr halt_all
     lda allocated
@@ -808,7 +885,7 @@ pending: .byte 0
 timeout: .byte 0
 cleanup_timeout: .byte 0
 allow_stale: .byte 0
-prompt: .byte 13,"NINJAPLAY M5D3A - MB/DOC SLOT 1-7?",13,0
+prompt: .byte 13,"NINJAPLAY M5E1 - MB/DOC SLOT 1-7?",13,0
 warning: .byte "SHARED; MB IOSEL + DEVSEL SAME SLOT.",13,"STOPS ALL DOC VOICES; OVERWRITES SAMPLE RAM.",13,"RESERVES CANDIDATE T1. NO OTHER TIMER USER.",13,"Y TO PLAY:",13,0
 left_msg: .byte "LEFT T1 CANDIDATE.",13,0
 right_msg: .byte "RIGHT T1 CANDIDATE.",13,0
@@ -836,9 +913,6 @@ ticks_left: .byte 0
 selected: .res 4,0
 ; M5D1 effects: one instrument, same state semantics as native NTP.
 ; Table: signed period delta from untuned note plus exact frequency LUT.
-setup_tune:
-    lda song+17
-    and #15
 set_tune_a:
     tax
     lda tune_ptr_lo,x
@@ -854,6 +928,10 @@ note_period:
     sta tr_per_lo,x
     rts
 calc_period:
+    ldx track
+    ldy selected,x
+    lda inst_fine,y
+    jsr set_tune_a
     ldy note
     dey
 delta_read:
@@ -1532,8 +1610,10 @@ er_tune:
     bne long_skip_38
     jmp er_done
 long_skip_38:
+    tay
     lda ext_arg
-    jmp set_tune_a
+    sta inst_fine,y
+    rts
 er_loop:
     lda ext_arg
     bne loop_end
@@ -1977,7 +2057,7 @@ released:
 :
 .endmacro
 validate_song:
-    ldx #8
+    ldx #5
 header_check:
     cpx #7
     bcs skip_count
@@ -2009,25 +2089,70 @@ route_check:
 :
     dex
     bpl route_check
-    lda song+13
+    lda song+6
+    bne :+
+    jmp invalid
+:
+    cmp #9
+    bcc :+
+    jmp invalid
+:
+    ldx #0             ; offset from first instrument record
+    ldy #1             ; instrument IDs are 1-based
+validate_inst:
+    lda song+13,x
     REQUIRE_EQ 5
-    lda song+14
+    lda song+14,x
     REQUIRE_EQ 0
-    lda song+15
+    lda song+15,x
     REQUIRE_EQ 1
-    lda song+16
+    lda song+16,x
     cmp #65
     bcc :+
-    jmp invalid_near
+    jmp invalid
 :
-    lda song+17
+    sta inst_vol,y
+    lda song+17,x
     and #$f0
     REQUIRE_EQ 0
-    lda song+19
+    lda song+17,x
+    sta inst_fine,y
+    lda song+19,x
     REQUIRE_EQ 0
-    ; Calculate exact pattern start and expected EOF before dereferencing.
+    lda song+18,x
+    sta inst_page,y
+    stx header_offset
+    sty upload_inst
+    tax
+    ; Compare page against earlier records; no overlapping payload.
+    dey
+check_duplicate:
+    beq unique_page
+    txa
+    cmp inst_page,y
+    bne :+
+    jmp invalid
+:
+    dey
+    jmp check_duplicate
+unique_page:
+    ldy upload_inst
+    ldx header_offset
+    txa
     clc
-    lda #20
+    adc #7
+    tax
+    cpy song+6
+    beq header_done
+    iny
+    jmp validate_inst
+header_done:
+    txa
+    clc
+    adc #13
+    sta order_read+1
+    sta select_order_read+1
+    clc
     adc song+8
     sta pattern_lo
     lda #>song
@@ -2043,36 +2168,41 @@ route_check:
     lda pattern_lo
     sta copy_wave+1
     sta wave_check+1
-    ; sample start + 256 - $4000 must match GET_EOF exactly.
     cmp eof_size
     beq :+
-    jmp invalid_near
+    jmp invalid
 :
     lda copy_wave+2
+    clc
+    adc song+6
     sec
-    sbc #(>song-1)
+    sbc #>song
     cmp eof_size+1
     beq :+
-    jmp invalid_near
+    jmp invalid
 :
     ldx #0
 order_check:
-    lda song+20,x
+order_read:
+    lda song,x
     cmp song+7
     bcc :+
-    jmp invalid_near
+    jmp invalid
 :
     inx
     cpx song+8
     bne order_check
-    ; No zero terminator inside this ideal looping waveform.
+    ldx song+6
     ldy #0
 wave_check:
     lda song,y
     bne :+
-    jmp invalid_near
+    jmp invalid
 :
     iny
+    bne wave_check
+    inc wave_check+2
+    dex
     bne wave_check
     lda pattern_lo
     sta read_cell+1
@@ -2089,8 +2219,9 @@ cell_check:
 :
     sta check_note
     jsr get_byte
-    cmp #2
+    cmp song+6
     bcc :+
+    beq :+
     jmp invalid
 :
     jsr get_byte
@@ -2194,7 +2325,8 @@ invalid:
     rts
 select_pattern:
     ldx order_index
-    lda song+20,x
+select_order_read:
+    lda song,x
     asl
     asl
     clc
@@ -2248,3 +2380,32 @@ io_msg: .byte "PRODOS MLI $",0
 io_code_msg: .byte " ERROR $",0
 press_key: .byte "PRESS ANY KEY TO RETURN.",13,0
 
+
+; Direct A1 extension: bounded wait, fail on overflow. X=slot, Y unchanged.
+wait_transport:
+    lda #0
+    sta transport_wait
+transport_poll:
+    lda GLU+$0a,x
+    and #$a0
+    beq transport_ok
+    and #$20
+    bne transport_fail
+    dec transport_wait
+    bne transport_poll
+transport_fail:
+    sec
+    rts
+transport_ok:
+    clc
+    rts
+inst_page: .res 9,0
+inst_vol: .res 9,0
+inst_fine: .res 9,0
+header_offset: .byte 0
+upload_inst: .byte 0
+direct_verify: .byte 0
+transport_wait: .byte 0
+verified_msg: .byte "DOC SAMPLE READBACK PASS.",13,0
+legacy_msg: .byte "LEGACY DOC: NO PHYSICAL VERIFY.",13,0
+upload_error_msg: .byte "DOC SAMPLE UPLOAD/VERIFY FAILED.",13,0

@@ -13,7 +13,17 @@ def main():
         a=[(r,v) for r,v in m.events if r<224 and r%32==osc]
         b=[(r,v) for r,v in c if r<224 and r%32==osc]
         assert a==b,(osc,len(a),len(b),next(((i,x,y) for i,(x,y) in enumerate(zip(a,b)) if x!=y),None))
-    assert m.wave[song[18]*256:(song[18]+1)*256]==song[-256:]
+    for i in range(song[6]):
+        page=song[18+7*i]*256
+        start=len(song)-256*song[6]+256*i
+        assert m.wave[page:page+256]==song[start:start+256]
+    if pathlib.Path(sys.argv[2]).name in ('MULTI.NTP','SINE.NTP'):
+        d=run(program,song,direct=True)
+        assert d.events==m.events and d.direct_reads==256*song[6]
+        assert d.wave==m.wave
+        failed=run(program,song,direct=True,bad_readback=True)
+        assert failed.direct_reads==1 and not any(160<=r<192 and not v&1 for r,v in failed.events)
+        print('Direct physical-readback model: success and fail-closed mismatch PASS')
     extra=4 if pathlib.Path(sys.argv[2]).name=='EXTENDED.NTP' else 0
     assert m.acks==int(ref.stderr.strip())+extra,(m.acks,ref.stderr)
     assert m.t1_events==m.acks+1
