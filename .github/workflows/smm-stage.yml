@@ -1,0 +1,24 @@
+name: SMM3 NMOS ProDOS staging utility
+on:
+  push:
+    branches: ['petar/smm3-prodos-stage-diagnostic']
+  workflow_dispatch:
+jobs:
+  stage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: sudo apt-get update && sudo apt-get install -y cc65
+      - run: python -m pip install py65==1.2.0
+      - run: python players/ntp8-6502/build_smm_stage.py build-stage
+      - run: python tests/test_smm_stage_6502.py build-stage/NTP.STAGE.SYSTEM
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NTP-SMM3-STAGE
+          path: |
+            build-stage/NTP.STAGE.SYSTEM
+            build-stage/smm.map
+          if-no-files-found: error
