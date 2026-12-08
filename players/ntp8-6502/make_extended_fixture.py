@@ -24,9 +24,9 @@ c(7,0,32,0,14,0x92)
 c(8,0,0,0,14,0x62)
 c(9,0,0,0,14,0xc2)
 c(10,0,37,1,14,0xd2)
-c(11,0,0,0,14,0xe2)
-c(12,0,0,0,15,150)
-c(13,0,0,0,14,0x90)
+c(11,0,0,0,14,0xe2);c(11,1,32,1,4,0x8f)
+c(12,0,0,0,15,32)
+c(13,0,0,0,14,0x90);c(13,1,0,0,15,150)
 c(14,0,0,0,9,0x42)
 c(15,0,0,0,14,0x00)
 c(16,0,0,0,14,0x80)
@@ -40,7 +40,7 @@ cell(p[2],2,2,35,1,14,0xd0)
 cell(p[2],3,0,0,0,15,0)
 cell(p[2],3,3,25,1) # F00 must not skip other tracks
 make("EXTENDED.NTP",[0,1,2],p)
-# Ode to Joy: 16 bars of the opening melody, one harmonic loop.
+# Ode to Joy: opening melody, one harmonic loop.
 # NTP pitch table note 25=C; waveform uses 8 cycles per page.
 p=[bytearray(1024) for _ in range(2)]
 mel=[29,29,30,32,32,30,29,27,25,25,27,29,29,27,27,
@@ -56,7 +56,7 @@ for k,n in enumerate(mel):
         cell(p[pi],r,2,20 if k<12 or k>=16 else 15,1,12,16)
     row+=length
 pi,r=divmod(row,64);cell(p[pi],r,0,0,0,15,0)
-# Faster 150 BPM with six ticks/row => 0.10 s rows, quarter note 0.20s.
+# 100 BPM with six ticks/row => 0.15 s rows, quarter note 0.30s.
 cell(p[0],0,3,0,0,15,100) # 0.15s row, quarter 0.30s
 wave=bytes(round(128+72*math.sin(j*8*2*math.pi/256)+24*math.sin(j*16*2*math.pi/256)+10*math.sin(j*24*2*math.pi/256)) for j in range(256))
 assert all(wave)

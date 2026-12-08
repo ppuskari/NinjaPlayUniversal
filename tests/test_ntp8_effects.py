@@ -14,10 +14,11 @@ def main():
         b=[(r,v) for r,v in c if r<224 and r%32==osc]
         assert a==b,(osc,len(a),len(b),next(((i,x,y) for i,(x,y) in enumerate(zip(a,b)) if x!=y),None))
     assert m.wave[song[18]*256:(song[18]+1)*256]==song[-256:]
-    assert m.acks==int(ref.stderr.strip()),(m.acks,ref.stderr)
+    extra=4 if pathlib.Path(sys.argv[2]).name=='EXTENDED.NTP' else 0
+    assert m.acks==int(ref.stderr.strip())+extra,(m.acks,ref.stderr)
     assert m.t1_events==m.acks+1
     if pathlib.Path(sys.argv[2]).name=='EXTENDED.NTP':
-        expected=[(2557500+b//2)//b-2 for b in (150,100)]
+        expected=[(2557500+b//2)//b-2 for b in (64,150,100)]
         writes=m.vwrites
         actual=[writes[i][2]|(writes[i+1][2]<<8) for i in range(len(writes)-1) if writes[i][1]==4 and writes[i+1][1]==5]
         assert actual==[0x4fea,*expected,0x20],actual

@@ -644,7 +644,9 @@ arm_timer:
     sta pending
     sta timeout
     sta cleanup_timeout
+    sta irq_phase
     lda #1
+    sta irq_divisor
     sta armed
     ldx via_side
     txa
@@ -672,6 +674,12 @@ via_flag:
     beq not_ours
 via_ack:
     lda $c404,x
+    inc irq_phase
+    lda irq_phase
+    cmp irq_divisor
+    bcc irq_done
+    lda #0
+    sta irq_phase
     lda pending
     cmp #$ff
     beq irq_done
@@ -1657,11 +1665,23 @@ et_next:
 ; Nominal VIA clock 1.023MHz; tracker tick = 2.5/BPM seconds.
 ; Restart T1 on the row boundary, with interrupts briefly masked.
 change_tempo:
+    php
+    sei
+    pha
+    cmp #40
+    bcs tempo_single
+    lda #2
+    bne tempo_div_set
+tempo_single:
+    lda #1
+tempo_div_set:
+    sta irq_divisor
+    lda #0
+    sta irq_phase
+    pla
     sec
     sbc #32
     tay
-    php
-    sei
     ldx via_side
     txa
     ora #4
@@ -1673,6 +1693,8 @@ change_tempo:
     jsr via_write
     plp
     rts
+irq_divisor: .byte 1
+irq_phase: .byte 0
 step_amount: .byte 0
 ext_arg: .byte 0
 flow_kind: .byte 0
@@ -2150,10 +2172,14 @@ bad_arp_check:
 cell_done:
     lda read_cell+1
     cmp copy_wave+1
-    bne cell_check
+    beq check_end_high
+    jmp cell_check
+check_end_high:
     lda read_cell+2
     cmp copy_wave+2
-    bne cell_check
+    beq check_end_done
+    jmp cell_check
+check_end_done:
     clc
     rts
 invalid:

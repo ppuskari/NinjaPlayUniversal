@@ -16,3 +16,5 @@ Parent c26ca7e4 hardware accepted. Adds 3xx/300 tone portamento, 4xy vibrato, 7x
 
 ## M5D3
 Hardware-accepted M5D2 parent f8e210d. Adds Bxx/Dxx, E1/2/5/6/9/A/B/C/D/E, F20..FF nominal 2.5/BPM VIA tick, 9xx/E0/E8 resident no-ops. Other extended effects and routing effect 8 rejected. ED0/EC0 and E90 follow current native C reference, not independently original-hardware verified. Retains M5C2 cleanup. SYS region $2000-$4FFF, song $5000-$AFFF 24 KiB, max 23 patterns. EXTENDED.NTP exercises flow, fine effects, delayed/cut/retrigger, tempo; JOY.NTP is public-domain Ode to Joy with synthetic harmonic loop, not actual piano sample. Still one 256-byte type5 instrument. Native C per-oscillator ordered writes and tick count compared; tempo latch checked independently. No firmware changes.
+
+For BPM 32..39 the 16-bit VIA cannot represent a full tracker tick. Use two half-period interrupts per tick, 40..255 one. Test verifies 32 BPM for a four-tick row, then 150 and 100 BPM; actual VIA latch writes and extra IRQs checked.
