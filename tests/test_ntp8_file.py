@@ -86,7 +86,8 @@ def main():
         assert m.wave[page:page+256]==song[-256:]
         starts=[(r,x) for r,x in m.events if 0xa0<=r<0xc0 and not x&1]
         assert starts==([(0xa0,16),(0xa2,0),(0xa4,0),(0xa6,16)] if song==a else [(0xa0,16),(0xa6,16)]),starts
-        assert m.acks==(110 if song==a else 70),m.acks
+        assert m.acks==(109 if song==a else 69),m.acks
+        assert m.t1_events==m.acks+1 # masked one-shot expires, latch-high write clears flag
     previous=None
     for i in range(5):
         previous=run(program,a if i%2==0 else b,previous=previous)
