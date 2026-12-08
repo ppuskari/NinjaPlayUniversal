@@ -2377,10 +2377,7 @@ skip_count:
     bne :+
     jmp invalid_near
 :
-    cmp #20
-    bcc :+
-    jmp invalid_near
-:
+    ; Larger scores use the disk-backed cache path selected by load_song.
     lda song+8
     bne :+
     jmp invalid_near
