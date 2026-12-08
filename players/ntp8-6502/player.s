@@ -502,8 +502,10 @@ restart_voice:
     asl
     asl
     asl
-    ldx track
-    ldx sounding,x
+    pha
+    lda sounding,x
+    tax
+    pla
     ora inst_ctl,x
     jsr doc_write
     rts
@@ -2349,6 +2351,7 @@ check_tail:
     beq next_wave_check
 loop_wave:
     jsr get_byte
+    cmp #0
     bne :+
     jmp invalid
 :
