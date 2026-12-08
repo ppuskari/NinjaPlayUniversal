@@ -8,7 +8,7 @@ KBD = $C000
 KBDSTRB = $C010
 MLI = $BF00
 GLU = $C080
-song = $4000
+song = $4800
 IOBUF = $B000
 .macro PRINT msg
     .local loop, done
@@ -177,7 +177,7 @@ upload:
     sta GLU+3,x
     ldy #0
 copy_wave:
-    lda $4000,y
+    lda song,y
     sta GLU+1,x
     iny
     bne copy_wave
@@ -193,6 +193,15 @@ clear_tracks:
     sta tr_per_lo,x
     sta tr_per_hi,x
     sta arp_base,x
+    sta target_lo,x
+    sta target_hi,x
+    sta slide_rate,x
+    sta vib_rate,x
+    sta vib_depth,x
+    sta vib_phase,x
+    sta trem_rate,x
+    sta trem_depth,x
+    sta trem_phase,x
     dex
     bpl clear_tracks
     jsr setup_tune
@@ -253,6 +262,9 @@ recall:
 save_arp:
     sta arp_base,x
 row_halt:
+    lda effect
+    cmp #3
+    beq gain
     lda note
     beq gain
     lda selected,x
@@ -277,11 +289,22 @@ set_gain:
     sta tr_vol,x
     jsr write_gain
 pitch:
+    jsr setup_effect
     lda note
     beq next_track
     ldx track
     lda selected,x
     beq next_track
+    lda effect
+    cmp #3
+    bne normal_note
+    jsr calc_period
+    ldx track
+    sta target_hi,x
+    lda calc_lo
+    sta target_lo,x
+    jmp next_track
+normal_note:
     jsr start_note
     jmp next_track
 start_note:
@@ -423,7 +446,7 @@ halt_loop:
 ; Self-modifying absolute reader: no borrowed ProDOS zero page.
 get_byte:
 read_cell:
-    lda $4000
+    lda song
     inc read_cell+1
     bne :+
     inc read_cell+2
@@ -660,7 +683,7 @@ pending: .byte 0
 timeout: .byte 0
 cleanup_timeout: .byte 0
 allow_stale: .byte 0
-prompt: .byte 13,"NINJAPLAY M5D1 - MB/DOC SLOT 1-7?",13,0
+prompt: .byte 13,"NINJAPLAY M5D2 - MB/DOC SLOT 1-7?",13,0
 warning: .byte "SHARED; MB IOSEL + DEVSEL SAME SLOT.",13,"STOPS ALL DOC VOICES; OVERWRITES SAMPLE RAM.",13,"RESERVES CANDIDATE T1. NO OTHER TIMER USER.",13,"Y TO PLAY:",13,0
 left_msg: .byte "LEFT T1 CANDIDATE.",13,0
 right_msg: .byte "RIGHT T1 CANDIDATE.",13,0
@@ -698,6 +721,13 @@ setup_tune:
     sta delta_read+2
     rts
 note_period:
+    jsr calc_period
+    ldx track
+    sta tr_per_hi,x
+    lda calc_lo
+    sta tr_per_lo,x
+    rts
+calc_period:
     ldy note
     dey
 delta_read:
@@ -709,14 +739,12 @@ delta_read:
     lda #$ff
 :
     sta delta_hi
-    ldx track
     lda base_lo,y
     clc
     adc delta
-    sta tr_per_lo,x
+    sta calc_lo
     lda base_hi,y
     adc delta_hi
-    sta tr_per_hi,x
     rts
 ; Exact rounded C engine frequency, indexed by current 16-bit period.
 write_freq:
@@ -756,6 +784,7 @@ high_ready:
 write_gain:
     ldx track
     lda tr_vol,x
+emit_gain_a:
     tax
     lda gain_table,x
     pha
@@ -798,6 +827,26 @@ fx_track:
     cmp #10
     bne :+
     jmp fx_vol
+:
+    cmp #3
+    bne :+
+    jmp fx_porta
+:
+    cmp #4
+    bne :+
+    jmp fx_vib
+:
+    cmp #5
+    bne :+
+    jmp fx_porta_vol
+:
+    cmp #6
+    bne :+
+    jmp fx_vib_vol
+:
+    cmp #7
+    bne :+
+    jmp fx_trem
 :
     jmp fx_next
 fx_arp:
@@ -894,6 +943,10 @@ emit_freq:
     jsr write_freq
     jmp fx_next
 fx_vol:
+    jsr volume_delta
+    jsr write_gain
+    jmp fx_next
+volume_delta:
     lda tr_param,x
     lsr
     lsr
@@ -917,7 +970,7 @@ vol_down:
     lda #0
 vol_store:
     sta tr_vol,x
-    jsr write_gain
+    rts
 fx_next:
     inc track
     lda track
@@ -927,6 +980,273 @@ fx_next:
 fx_done:
     clc
     rts
+; M5D2: per-track modulation memories; one shared temporary set used
+; exclusively in foreground. Timer IRQ only increments pending.
+setup_effect:
+    ldx track
+    lda effect
+    cmp #1
+    beq save_slide
+    cmp #2
+    beq save_slide
+    cmp #3
+    bne setup_vib
+    lda parameter
+    beq setup_done
+save_slide:
+    lda parameter
+    sta slide_rate,x
+    rts
+setup_vib:
+    cmp #4
+    bne setup_trem
+    lda parameter
+    lsr
+    lsr
+    lsr
+    lsr
+    beq vib_keep_rate
+    sta vib_rate,x
+vib_keep_rate:
+    lda parameter
+    and #15
+    beq vib_keep_depth
+    sta vib_depth,x
+vib_keep_depth:
+    lda #0
+    sta vib_phase,x
+    rts
+setup_trem:
+    cmp #7
+    bne setup_done
+    lda parameter
+    lsr
+    lsr
+    lsr
+    lsr
+    beq trem_keep_rate
+    sta trem_rate,x
+trem_keep_rate:
+    lda parameter
+    and #15
+    beq trem_keep_depth
+    sta trem_depth,x
+trem_keep_depth:
+    lda #0
+    sta trem_phase,x
+setup_done:
+    rts
+; Return C set if porta changed (including zero-speed nonmatching target,
+; as native reference emits the unchanged period in that case).
+porta_step:
+    ldx track
+    lda tr_per_lo,x
+    ora tr_per_hi,x
+    beq porta_none
+    lda target_lo,x
+    ora target_hi,x
+    beq porta_none
+    lda tr_per_hi,x
+    cmp target_hi,x
+    bcc porta_increase
+    bne porta_decrease
+    lda tr_per_lo,x
+    cmp target_lo,x
+    beq porta_none
+    bcc porta_increase
+porta_decrease:
+    lda tr_per_lo,x
+    sec
+    sbc slide_rate,x
+    sta tr_per_lo,x
+    lda tr_per_hi,x
+    sbc #0
+    sta tr_per_hi,x
+    bcc porta_target
+    cmp target_hi,x
+    bcc porta_target
+    bne porta_changed
+    lda tr_per_lo,x
+    cmp target_lo,x
+    bcc porta_target
+    bcs porta_changed
+porta_increase:
+    lda tr_per_lo,x
+    clc
+    adc slide_rate,x
+    sta tr_per_lo,x
+    lda tr_per_hi,x
+    adc #0
+    sta tr_per_hi,x
+    cmp target_hi,x
+    bcc porta_changed
+    bne porta_target
+    lda tr_per_lo,x
+    cmp target_lo,x
+    bcc porta_changed
+porta_target:
+    lda target_lo,x
+    sta tr_per_lo,x
+    lda target_hi,x
+    sta tr_per_hi,x
+porta_changed:
+    sec
+    rts
+porta_none:
+    clc
+    rts
+fx_porta:
+    jsr porta_step
+    bcc porta_skip
+    jsr write_freq
+porta_skip:
+    jmp fx_next
+fx_porta_vol:
+    jsr porta_step
+    php
+    ldx track
+    jsr volume_delta
+    jsr write_gain
+    plp
+    bcc porta_skip
+    jsr write_freq
+    jmp fx_next
+; A=phase (0..63), Y=depth (0..15), result signed 8-bit sine delta.
+; 512 bytes: two halves of the positive 32-phase sine table.
+modulation:
+    sta mod_phase
+    and #31
+    sta mod_index
+    tya
+    and #7
+    asl
+    asl
+    asl
+    asl
+    asl
+    ora mod_index
+    tax
+    cpy #8
+    bcs mod_hi
+    lda mod_lut0,x
+    jmp mod_sign
+mod_hi:
+    lda mod_lut1,x
+mod_sign:
+    ldy mod_phase
+    cpy #32
+    bcc mod_done
+    eor #$ff
+    clc
+    adc #1
+mod_done:
+    rts
+fx_vib_vol:
+    jsr volume_delta
+    jsr write_gain
+fx_vib:
+    ldx track
+    lda tr_per_lo,x
+    ora tr_per_hi,x
+    bne vib_active
+    jmp fx_next
+vib_active:
+    lda tr_per_lo,x
+    sta saved_period_lo
+    lda tr_per_hi,x
+    sta saved_period_hi
+    lda vib_phase,x
+    ldy vib_depth,x
+    jsr modulation
+    sta delta
+    lda #0
+    bit delta
+    bpl vib_sign
+    lda #$ff
+vib_sign:
+    sta delta_hi
+    ldx track
+    lda vib_phase,x
+    clc
+    adc vib_rate,x
+    and #63
+    sta vib_phase,x
+    lda saved_period_lo
+    sec
+    sbc delta
+    sta tr_per_lo,x
+    lda saved_period_hi
+    sbc delta_hi
+    sta tr_per_hi,x
+    bcc vib_min
+    bne vib_check_max
+    lda tr_per_lo,x
+    cmp #27
+    bcs vib_emit
+vib_min:
+    lda #27
+    sta tr_per_lo,x
+    lda #0
+    sta tr_per_hi,x
+    jmp vib_emit
+vib_check_max:
+    cmp #>1814
+    bcc vib_emit
+    bne vib_max
+    lda tr_per_lo,x
+    cmp #<1814
+    bcc vib_emit
+vib_max:
+    lda #<1814
+    sta tr_per_lo,x
+    lda #>1814
+    sta tr_per_hi,x
+vib_emit:
+    jsr write_freq
+    ldx track
+    lda saved_period_lo
+    sta tr_per_lo,x
+    lda saved_period_hi
+    sta tr_per_hi,x
+    jmp fx_next
+fx_trem:
+    lda trem_phase,x
+    ldy trem_depth,x
+    jsr modulation
+    sta delta
+    ldx track
+    lda trem_phase,x
+    clc
+    adc trem_rate,x
+    and #63
+    sta trem_phase,x
+    lda tr_vol,x
+    clc
+    adc delta
+    bmi trem_min
+    cmp #65
+    bcc trem_emit
+    lda #64
+    bne trem_emit
+trem_min:
+    lda #0
+trem_emit:
+    jsr emit_gain_a
+    jmp fx_next
+calc_lo: .byte 0
+target_lo: .res 4,0
+target_hi: .res 4,0
+slide_rate: .res 4,0
+vib_rate: .res 4,0
+vib_depth: .res 4,0
+vib_phase: .res 4,0
+trem_rate: .res 4,0
+trem_depth: .res 4,0
+trem_phase: .res 4,0
+mod_phase: .byte 0
+mod_index: .byte 0
+saved_period_lo: .byte 0
+saved_period_hi: .byte 0
 arp_phase: .byte 0
 delta: .byte 0
 delta_hi: .byte 0
@@ -944,7 +1264,7 @@ gain_table:
     .byte (I*180)/64
 .endrepeat
 ; File acquisition precedes timer allocation and any destructive hardware writes.
-; Check $4000-$AFFF and $B000-$B3FF are free before OPEN.
+; Check $4800-$AFFF and $B000-$B3FF are free before OPEN.
 ; READ must target unprotected pages. Reserve song pages after CLOSE.
 ; The loader owns only its own file handle.
 key:
@@ -1035,7 +1355,7 @@ path_ready:
     jmp close_format
 :
     lda eof_size+1
-    cmp #$70
+    cmp #$68
     bcc length_ok
     beq :+
     jmp close_format
@@ -1126,10 +1446,10 @@ close_file:
 check_memory:
     ldx #0
 check_bitmap:
-    lda $bf60,x
+    lda $bf61,x
     bne unavailable
     inx
-    cpx #14
+    cpx #13
     bne check_bitmap
     lda $bf6e
     and #$f0
@@ -1138,9 +1458,9 @@ check_bitmap:
     rts
 reserve_memory:
     lda #$ff
-    ldx #13
+    ldx #12
 mark_bitmap:
-    sta $bf60,x
+    sta $bf61,x
     dex
     bpl mark_bitmap
     lda #1
@@ -1154,16 +1474,16 @@ release_memory:
     lda reserved
     beq released
     lda #0
-    ldx #13
+    ldx #12
 unmark_bitmap:
-    sta $bf60,x
+    sta $bf61,x
     dex
     bpl unmark_bitmap
     sta reserved
 released:
     rts
 ; Exact v0 layout: 4 tracks, one untuned ideal 256-byte loop,
-; 1..27 patterns, 1..255 orders, stereo route 0/1.
+; 1..25 patterns, 1..255 orders, stereo route 0/1.
 ; Validate *all* order and pattern bytes before any DOC write.
 .macro REQUIRE_EQ value
     cmp #value
@@ -1187,7 +1507,7 @@ skip_count:
     bne :+
     jmp invalid_near
 :
-    cmp #28
+    cmp #26
     bcc :+
     jmp invalid_near
 :
@@ -1225,7 +1545,7 @@ route_check:
     lda #20
     adc song+8
     sta pattern_lo
-    lda #$40
+    lda #>song
     adc #0
     sta pattern_hi
     lda song+7
@@ -1245,7 +1565,7 @@ route_check:
 :
     lda copy_wave+2
     sec
-    sbc #$3f
+    sbc #(>song-1)
     cmp eof_size+1
     beq :+
     jmp invalid_near
@@ -1263,7 +1583,7 @@ order_check:
     ; No zero terminator inside this ideal looping waveform.
     ldy #0
 wave_check:
-    lda $4000,y
+    lda song,y
     bne :+
     jmp invalid_near
 :
@@ -1295,8 +1615,8 @@ cell_check:
     beq arpeggio_check
     cpx #1
     beq cell_done
-    cpx #2
-    beq cell_done
+    cpx #8
+    bcc cell_done
     cpx #10
     beq cell_done
     cpx #12

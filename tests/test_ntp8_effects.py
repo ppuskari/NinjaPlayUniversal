@@ -13,6 +13,7 @@ def main():
         b=[(r,v) for r,v in c if r<224 and r%32==osc]
         assert a==b,(osc,len(a),len(b),next(((i,x,y) for i,(x,y) in enumerate(zip(a,b)) if x!=y),None))
     assert m.wave[song[18]*256:(song[18]+1)*256]==song[-256:]
-    assert m.acks==241,m.acks
-    print("M5D1: exact per-oscillator register trace against native C engine, 241 ticks, all four effect sections PASS")
+    stop_row=next(i for i in range(64) if song[21+i*16+2:21+i*16+4]==bytes((15,0)))
+    assert m.acks==1+6*stop_row,m.acks
+    print("Exact per-oscillator register trace against native C engine PASS")
 if __name__=="__main__":main()
