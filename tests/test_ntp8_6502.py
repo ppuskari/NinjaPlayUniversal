@@ -24,7 +24,9 @@ class Memory:
         if addr in (0xc0c4,0xc0c5,0xc0c6,0xc0c7,0xc0c8):
             return (68,79,67,17,self.mode)[addr-0xc0c4] if self.sig else 0
         if addr==0xc0c1:
-            return 0 if self.ptr==0xe1 and not self.e1 else self.reg[self.ptr&255]
+            v = self.wave[self.ptr] if self.ctrl&64 else (0 if self.ptr==0xe1 and not self.e1 else self.reg[self.ptr&255])
+            if self.ctrl&32:self.ptr=(self.ptr+1)&65535
+            return v
         return self.ram[addr]
     def __setitem__(self,addr,x):
         if 0xc0c0<=addr<=0xc0c3:

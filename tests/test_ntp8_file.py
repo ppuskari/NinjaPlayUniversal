@@ -71,6 +71,15 @@ def run(program,song,previous=None,stale=False,**kw):
                 return m
         else:
             if c.pc==key_entry and not m.keys:m.keys.append(0xc1)
+            # py65 models instruction effects, not every external bus cycle.
+            # NMOS indexed stores read the uncorrected page address before writing.
+            # Inject the GLU data-port dummy read (other I/O is outside this test).
+            op=m.ram[c.pc]
+            if op in (0x9d,0x99):
+                lo=m.ram[(c.pc+1)&65535];hi=m.ram[(c.pc+2)&65535]
+                dummy=(hi<<8)|((lo+(c.x if op==0x9d else c.y))&255)
+                if dummy==0xc0c1:
+                    _=m[dummy]
             c.step()
         m.advance()
     raise AssertionError(("did not QUIT",hex(c.pc),hex(c.sp),c.processorCycles,m.mli,m.acks,m.t1_events,len(m.events),m.events[-12:],m.keys))

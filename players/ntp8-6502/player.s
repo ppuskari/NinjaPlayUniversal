@@ -169,6 +169,12 @@ start:
     jmp stop
 upload:
     ldx slot_offset
+    ; NMOS 6502 STA abs,X performs a dummy read of the GLU data port.
+    ; Auto-increment on that read skips every even waveform address.
+    ; Patch the low operand of an unindexed absolute store instead.
+    txa
+    ora #$81
+    sta wave_store+1
     lda #$65
     sta GLU,x
     lda #0
@@ -178,7 +184,8 @@ upload:
     ldy #0
 copy_wave:
     lda song,y
-    sta GLU+1,x
+wave_store:
+    sta GLU+1
     iny
     bne copy_wave
     lda #$05
@@ -801,7 +808,7 @@ pending: .byte 0
 timeout: .byte 0
 cleanup_timeout: .byte 0
 allow_stale: .byte 0
-prompt: .byte 13,"NINJAPLAY M5D3 - MB/DOC SLOT 1-7?",13,0
+prompt: .byte 13,"NINJAPLAY M5D3A - MB/DOC SLOT 1-7?",13,0
 warning: .byte "SHARED; MB IOSEL + DEVSEL SAME SLOT.",13,"STOPS ALL DOC VOICES; OVERWRITES SAMPLE RAM.",13,"RESERVES CANDIDATE T1. NO OTHER TIMER USER.",13,"Y TO PLAY:",13,0
 left_msg: .byte "LEFT T1 CANDIDATE.",13,0
 right_msg: .byte "RIGHT T1 CANDIDATE.",13,0
