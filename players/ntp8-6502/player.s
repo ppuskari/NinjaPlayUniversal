@@ -1178,7 +1178,8 @@ vib_sign:
     lda saved_period_hi
     sbc delta_hi
     sta tr_per_hi,x
-    bcc vib_min
+    ; Base >=27 and |delta|<=15: result cannot be negative.
+    ; Carry may clear when subtracting a negative signed delta.
     bne vib_check_max
     lda tr_per_lo,x
     cmp #27
