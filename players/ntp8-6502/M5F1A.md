@@ -1,0 +1,2 @@
+# M5F1A — read-only ProDOS seek fix
+Hardware M5E4 passed complete Arnesune. M5F1 reported CLOSE $CC error $2B (write protected). Staged loader had mistakenly used SET_EOF $D0 instead of SET_MARK $CE. Correct opcode and model, explicitly reject destructive MLI calls in tests; preserve original seek error across CLOSE. Do not remove write protection; restore original song file if tested on writable media. No HDL/MCU changes. Physical validation pending.
