@@ -1,0 +1,26 @@
+name: NMOS 6502 player
+on:
+  push:
+    branches:
+      - 'petar/m5-*'
+  workflow_dispatch:
+jobs:
+  ntp8:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: sudo apt-get update && sudo apt-get install -y cc65
+      - run: python -m pip install py65==1.2.0
+      - run: python players/ntp8-6502/build.py --out build-6502
+      - run: python tests/test_ntp8_6502.py build-6502/NTP8.SYSTEM build-6502/song.ntp
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NTP8-M5A
+          path: |
+            build-6502/NTP8.SYSTEM
+            build-6502/song.ntp
+            build-6502/player.map
+          if-no-files-found: error
