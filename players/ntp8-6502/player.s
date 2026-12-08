@@ -318,6 +318,7 @@ clear_tracks:
     sta cut_count,x
     sta delay_count,x
     sta delayed_note,x
+    sta last_note,x
     dex
     bpl clear_tracks
     lda #6
@@ -366,6 +367,17 @@ remember:
     lda instrument
     beq recall
     sta selected,x
+    lda note
+    bne recall
+    ldy sounding,x
+    lda inst_kind,y
+    cmp #1
+    beq recall_note
+    cmp #2
+    bne recall
+recall_note:
+    lda last_note,x
+    sta note
 recall:
     lda effect
     bne row_halt
@@ -404,6 +416,22 @@ long_skip_4:
     jsr halt_pair
 gain:
     ldx track
+    lda effect
+    cmp #3
+    beq gain_selected
+    cmp #14
+    bne gain_note
+    lda parameter
+    and #$f0
+    cmp #$d0
+    beq gain_selected
+gain_note:
+    lda note
+    beq gain_selected
+    lda selected,x
+    beq gain_selected
+    sta sounding,x
+gain_selected:
     lda instrument
     beq gain_effect
     tay
@@ -471,6 +499,8 @@ start_note:
     ldx track
     lda selected,x
     sta sounding,x
+    lda note
+    sta last_note,x
     jsr note_period
     jsr write_freq
 restart_voice:
@@ -483,6 +513,12 @@ restart_voice:
     tax
     lda inst_page,x
     jsr doc_write
+    jsr partner_index
+    beq restart_rts
+    iny
+    lda inst_page,x
+    jsr doc_write
+restart_rts:
     lda osc
     clc
     adc #$c0
@@ -492,22 +528,48 @@ restart_voice:
     tax
     lda inst_rts,x
     jsr doc_write
-    lda osc
-    clc
-    adc #$a0
-    tay
+    jsr partner_index
+    beq restart_ctl
+    iny
+    lda inst_rts,x
+    jsr doc_write
+restart_ctl:
     ldx track
     lda song+9,x
     asl
     asl
     asl
     asl
-    pha
+    sta pan_ctl
+    lda osc
+    clc
+    adc #$a0
+    tay
+    ldx track
     lda sounding,x
     tax
-    pla
-    ora inst_ctl,x
+    lda inst_ctl,x
+    ora pan_ctl
     jsr doc_write
+    jsr partner_index
+    beq restart_done
+    ; A type-1 pair alternates the same wave; a type-2/6 pair
+    ; starts its separate ideal sustain in free-run after attack.
+    ldx track
+    lda sounding,x
+    tax
+    lda inst_kind,x
+    cmp #1
+    bne sustain_ctl
+    lda #7
+    bne emit_partner_ctl
+sustain_ctl:
+    lda #1
+emit_partner_ctl:
+    ora pan_ctl
+    iny
+    jsr doc_write
+restart_done:
     rts
 next_track:
     inc track
@@ -929,7 +991,7 @@ pending: .byte 0
 timeout: .byte 0
 cleanup_timeout: .byte 0
 allow_stale: .byte 0
-prompt: .byte 13,"NINJAPLAY M5E2 - MB/DOC SLOT 1-7?",13,0
+prompt: .byte 13,"NINJAPLAY M5E3 - MB/DOC SLOT 1-7?",13,0
 warning: .byte "SHARED; MB IOSEL + DEVSEL SAME SLOT.",13,"STOPS ALL DOC VOICES; OVERWRITES SAMPLE RAM.",13,"RESERVES CANDIDATE T1. NO OTHER TIMER USER.",13,"Y TO PLAY:",13,0
 left_msg: .byte "LEFT T1 CANDIDATE.",13,0
 right_msg: .byte "RIGHT T1 CANDIDATE.",13,0
@@ -1007,7 +1069,7 @@ freq_read_lo:
     pha
     ldy osc
     pla
-    jsr doc_write
+    jsr doc_write_pair
     ldx track
     lda tr_per_hi,x
     cmp #2
@@ -1028,7 +1090,7 @@ high_ready:
     adc #$20
     tay
     pla
-    jmp doc_write
+    jmp doc_write_pair
 write_gain:
     ldx track
     lda tr_vol,x
@@ -1041,7 +1103,7 @@ emit_gain_a:
     adc #$40
     tay
     pla
-    jmp doc_write
+    jmp doc_write_pair
 halt_pair:
     lda osc
     clc
@@ -1789,6 +1851,9 @@ long_skip_48:
     jmp et_next
 long_skip_49:
     jsr halt_pair
+    ldx track
+    lda selected,x
+    sta sounding,x
     jsr write_gain
     jsr start_note
 et_next:
@@ -2144,9 +2209,47 @@ route_check:
     ldx #0             ; offset from first instrument record
     ldy #1             ; instrument IDs are 1-based
 validate_inst:
+    lda #0
+    sta inst_partner,y
     lda song+13,x
+    sta inst_kind,y
     beq one_shot
-    REQUIRE_EQ 5
+    cmp #5
+    beq free_wave
+    cmp #7
+    beq sustain_record
+    cmp #1
+    beq same_pair
+    cmp #2
+    beq attack_pair
+    REQUIRE_EQ 6
+attack_pair:
+    cpy song+6
+    bcc :+
+    jmp invalid
+:
+    lda song+20,x
+    REQUIRE_EQ 7
+    tya
+    clc
+    adc #1
+    sta inst_partner,y
+    bne pair_ctl
+same_pair:
+    tya
+    sta inst_partner,y
+pair_ctl:
+    lda #6
+    bne save_ctl
+sustain_record:
+    cpy #2
+    bcs :+
+    jmp invalid
+:
+    lda song+6,x       ; preceding record's type (13-7)
+    and #3
+    REQUIRE_EQ 2
+free_wave:
     lda #0
     beq save_ctl
 one_shot:
@@ -2198,8 +2301,9 @@ save_ctl:
     REQUIRE_EQ 0
     beq length_valid
 short_wave:
-    lda inst_ctl,y
-    bne :+
+    lda inst_kind,y
+    and #4
+    beq :+
     jmp invalid
 :
     lda inst_len_hi,y
@@ -2325,8 +2429,9 @@ validate_wave:
     lda read_cell+2
     adc inst_len_hi,y
     sta sample_end_hi
-    lda inst_ctl,y
-    beq loop_wave
+    lda inst_kind,y
+    and #4
+    bne loop_wave
     ; All supported one-shot waves end in 8 zero terminators.
     lda inst_len_hi,y
     bne :+
@@ -2386,6 +2491,12 @@ cell_check:
     cmp song+6
     bcc :+
     beq :+
+    jmp invalid
+:
+    tay
+    lda inst_kind,y
+    cmp #7
+    bne :+
     jmp invalid
 :
     jsr get_byte
@@ -2588,3 +2699,31 @@ upload_dest: .byte 0
 pages_left: .byte 0
 tail_count: .byte 0
 chunk_limit: .byte 0
+
+; Mirror track frequency and volume to the odd oscillator only when the
+; currently sounding instrument owns both oscillators. Y=register A.
+doc_write_pair:
+    pha
+    jsr doc_write
+    jsr partner_index
+    beq single_write
+    iny
+    pla
+    jmp doc_write
+single_write:
+    pla
+    ldx slot_offset
+    rts
+; Returns X=partner instrument record or zero (Z flag from TAX).
+; Y preserved; doc_write always reloads slot X.
+partner_index:
+    ldx track
+    lda sounding,x
+    tax
+    lda inst_partner,x
+    tax
+    rts
+inst_kind: .res 9,0
+inst_partner: .res 9,0
+last_note: .res 4,0
+pan_ctl: .byte 0

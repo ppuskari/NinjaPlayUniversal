@@ -19,13 +19,23 @@ def main():
         page=song[18+7*i]*256
         assert m.wave[page:page+n]==song[start:start+n],(i,page,n)
         start+=n
-    if pathlib.Path(sys.argv[2]).name in ('MULTI.NTP','SINE.NTP','SIZED.NTP'):
+    if pathlib.Path(sys.argv[2]).name in ('MULTI.NTP','SINE.NTP','SIZED.NTP','PAIRED.NTP'):
         d=run(program,song,direct=True)
         assert d.events==m.events and d.direct_reads==sum(lengths),(d.direct_reads,len(d.events),len(m.events),d.ptr,d.direct_result)
         assert d.wave==m.wave
         failed=run(program,song,direct=True,bad_readback=True)
         assert failed.direct_reads==1 and not any(160<=r<192 and not v&1 for r,v in failed.events)
         print('Direct physical-readback model: success and fail-closed mismatch PASS')
+    if pathlib.Path(sys.argv[2]).name=='PAIRED.NTP':
+        assert any(r==0xa1 and v==0x11 for r,v in m.events)
+        assert any(r==0xa3 and v==7 for r,v in m.events)
+        assert any(r==0xa2 and v==6 for r,v in m.events)
+        # A sustain record is not a playable instrument; nonideal type-3
+        # needs hardware end-event visibility and is explicitly rejected.
+        for off,val in [(13+7,3),(13+14,7),(13+28,2),(13+7+6,0x80)]:
+            bad=bytearray(song);bad[off]=val
+            rejected=run(program,bytes(bad))
+            assert not rejected.writes and not rejected.vwrites,(off,val)
     extra=4 if pathlib.Path(sys.argv[2]).name=='EXTENDED.NTP' else 0
     assert m.acks==int(ref.stderr.strip())+extra,(m.acks,ref.stderr)
     assert m.t1_events==m.acks+1
