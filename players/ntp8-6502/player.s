@@ -3011,7 +3011,9 @@ normalize_header:
     cmp #2
     bne norm_tracks
     jsr skip_name
-    bcs norm_error_near
+    bcc :+
+    jmp norm_error_near
+:
 norm_tracks:
     lda #0
     sta norm_index
@@ -3020,7 +3022,9 @@ norm_track:
     clc
     adc #1
     jsr read_header_bytes
-    bcs norm_error_near
+    bcc :+
+    jmp norm_error_near
+:
     ldx norm_index
     lda STAGE
     sta song+9,x
@@ -3035,7 +3039,9 @@ norm_track:
     txa
     asl
     cmp norm_tmp
-    bne norm_error_near
+    beq :+
+    jmp norm_error_near
+:
     lda STAGE+2
     asl
     lda #0
@@ -3053,16 +3059,22 @@ next_norm_track:
 norm_inst:
     lda #14
     jsr read_header_bytes
-    bcs norm_error_near
+    bcc :+
+    jmp norm_error_near
+:
     lda STAGE
     cmp #8
     bcc :+
     lda #1
     sta stream_required
-    bne norm_error_near
+    beq :+
+    jmp norm_error_near
+:
 :
     lda STAGE+3
-    bne norm_error_near
+    beq :+
+    jmp norm_error_near
+:
     ldx norm_dest
     lda STAGE
     sta song,x
@@ -3082,7 +3094,9 @@ norm_inst:
     cmp #2
     bne next_norm_inst
     jsr skip_name
-    bcs norm_error_near
+    bcc :+
+    jmp norm_error_near
+:
 next_norm_inst:
     clc
     lda norm_dest
@@ -3102,7 +3116,9 @@ norm_error_near:
 skip_name:
     lda #1
     jsr read_header_bytes
-    bcs norm_error_near
+    bcc :+
+    jmp norm_error_near
+:
     lda STAGE
     beq empty_name
     jmp read_header_bytes
