@@ -15,10 +15,10 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y cc65
       - run: python -m pip install py65==1.2.0
       - run: python players/ntp8-6502/build.py --out build-6502
-      - run: python tests/test_ntp8_6502.py build-6502/NTP8.SYSTEM build-6502/song.ntp
+      - run: python tests/test_ntp8_via.py build-6502/NTP8.SYSTEM build-6502/song.ntp
       - uses: actions/upload-artifact@v4
         with:
-          name: NTP8-M5A
+          name: NTP8-M5B
           path: |
             build-6502/NTP8.SYSTEM
             build-6502/song.ntp

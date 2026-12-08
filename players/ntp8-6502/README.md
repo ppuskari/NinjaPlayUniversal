@@ -1,3 +1,20 @@
+# M5B — ProDOS IRQ-driven NTP slot player
+
+M5A remains at commit 98dad058 and branch petar/m5-6502-slot-preview. M5B uses actual VIA Timer 1 hardware instead of CPU delays; Shared audio mode only, with MB IOSEL and DEVSEL assigned to the selected same virtual slot. No changes to a2fpga. The player probes left T1, falls back to right T1, rejects both if neither looks idle. Reads IER bit 7 presence, IER/IFR bit 6, ACR bits 6/7. Does not read T1CL while probing (would acknowledge an event). No means to establish exclusive ownership of a polling user; even unarmed counters always decrement in the RTL. Require explicit Y confirmation with no other timer or DOC user; recheck before allocation. Does not discover IOSEL independently from DEVSEL; configure both explicitly. No probing unrelated slots.
+
+ProDOS MLI ALLOC_INTERRUPT $40 then arm only chosen T1 with nominal 20458 latch (+2 clocks, 50Hz at 1.023MHz). Handler tests enabled and pending T1, acknowledges via T1CL, increments bounded pending counter, CLC/RTS if owned, SEC/RTS otherwise. Foreground processes rows, all DOC writes outside IRQ. No raw vector writes, no zero-page scratch. Wait has a bounded CPU-loop timeout; on missing IRQ or ESC, disable only T1, restore ACR and latch, acknowledge T1 and deallocate handler $41 before QUIT. Timer counter phase and prior pending state cannot be restored; do not take over live polling timer. Other VIA registers/IRQ enables preserved. On deallocate failure remain resident and ask reset. IRQ source check uses IER/IFR but does not arbitrate concurrent changes by another program. No T2 use yet. Fixed 50Hz, no BPM changes or arbitrary song loading yet.
+
+Build:
+    python players/ntp8-6502/build.py --out build-6502
+    python -m pip install py65==1.2.0
+    python tests/test_ntp8_via.py build-6502/NTP8.SYSTEM build-6502/song.ntp
+
+M5B test uses py65 real NMOS code with a modeled VIA and minimal MLI dispatcher (not physical FPGA, real ProDOS or cycle-accurate IRQ). GitHub builds SYS artifact. Test on IIe/II+ Shared, normal speed initially, select MB slot, verify candidate left/right message, confirm only after stopping any other music. Four notes RLLR. ESC or natural end stops all DOC voices. M5A remains the software-timed fallback for Native DOC. No hardware validation yet.
+
+Reference: https://prodos8.com/docs/techref/calls-to-the-mli/ and https://prodos8.com/docs/technote/12/ ; a2fpga_core M10 A1 a2e2d6c63b5ddc02793da1664981b7746e012a33 hdl/support/via6522.vhd and hdl/mockingboard/mockingboard.sv.
+
+## M5A historical notes
+
 # M5A — NMOS 6502 slot-native NTP player, first hardware checkpoint
 
 Source baseline: a2fpga_core M10 A1 commit a2e2d6c63b5ddc02793da1664981b7746e012a33. Its Enhanced sound_glu.sv and top.sv expose the DOC GLU via DEVSEL mapped to MOCKINGBOARD_ID (2), only if non-IIgs DIP and Native DOC or Shared selected. Enhanced owns DOC through MB translator; Original also unavailable. In split slot mapping MB IOSEL alone is insufficient: DEVSEL must also be MB. Select actual slot 1..7, no blind probing. Slot base C080+16*slot; offsets 0 control, 1 data, 2 pointer low, 3 high, 4..6 DOC signature, 7=11 mirror version, 8=A2/A3 mode, 9 extension status.
