@@ -6,7 +6,7 @@ static int w(ntp_seq *p,uint64_t t,unsigned a,unsigned v){return npu_bus_write(p
 static int frequency(ntp_seq *p,uint64_t t,unsigned osc,unsigned f){return w(p,t,osc,f&255u)||w(p,t,32+osc,f>>8)?-1:0;}
 static unsigned paired(unsigned type) {return type==1||type==2||type==6;}
 static int valid(const ntp_song *s,unsigned *page){
-    unsigned i,j,k; uint8_t used[256]={0};
+    unsigned i,j,k; uint8_t used[256]={0}, payload[256]={0};
     if(!s||!s->file.data) return -1;
     for(i=0;i<s->instrument_count;i++){
         const ntp_instrument *a=&s->instruments[i]; unsigned n=256u<<((a->doc_size>>3)&7u), base=a->doc_page*256u;
@@ -14,7 +14,15 @@ static int valid(const ntp_song *s,unsigned *page){
         if((a->type&4u) && a->length!=n) return -1;
         if((a->type&3u)==2 && (i+1u>=s->instrument_count || (s->instruments[i+1].type&3u)!=3)) return -1;
         if((a->type&3u)==3 && (!i || (s->instruments[i-1].type&3u)!=2)) return -1;
-        for(j=base/256;j<(base+n)/256;j++) {if(used[j]) return -1;used[j]=1;}
+        if(!(a->type&4u) && a->length<n){
+            /* Nonideal waveforms can share unused address-window tails.
+               Require the converter's eight trailing stop bytes before
+               permitting the unused tail to hold other instruments. */
+            if(a->length<8)return -1;
+            for(j=0;j<8;j++)if(a->sample.data[a->length-1-j])return -1;
+        }
+        for(j=base/256;j<(base+a->length+255u)/256;j++){if(payload[j])return -1;payload[j]=1;}
+        for(j=base/256;j<(base+n)/256;j++)used[j]=1;
     }
     for(i=0;i<s->pattern_count;i++) for(j=0;j<64;j++) for(k=0;k<s->track_count;k++){
         ntp_cell c;if(ntp_get_cell(s,i,j,k,&c)!=NTP_OK||c.note>72||c.instrument>s->instrument_count) return -1;

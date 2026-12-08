@@ -53,5 +53,24 @@ int main(void){
     CHECK(ticks(3)==0&&seq.track[0].cut_count==2);
     CHECK(tick()==0&&seq.track[0].volume==48);
     CHECK(tick()==0&&seq.track[0].volume==0);
+    /* Nonideal waveform window overlaps a disjoint resident payload. */
+    {
+        static uint8_t packed[9+1+14+1+256+264+256]={
+            'n','f','c','!',0,1,2,1,1,0,
+            0,8,1,48,0,0,18, 5,0,1,48,0,2,0, 0
+        };
+        memset(packed+25+256,200,256);
+        memset(packed+25+256+264,180,256);
+        CHECK(ntp_load(&song,packed,sizeof(packed))==NTP_OK);
+        CHECK(doc_scan_init(&doc,48000)==0&&npu_bus_init(&bus,&doc,doc_scan_read,doc_scan_write,NULL)==0);
+        CHECK(ntp_seq_start(&seq,&song,&bus,180,0)==0&&seq.timer_page==4);
+        CHECK(doc.ram[255]==200&&doc.ram[256]==0&&doc.ram[263]==0&&doc.ram[512]==180);
+        packed[25+256+263]=1;
+        CHECK(ntp_load(&song,packed,sizeof(packed))==NTP_OK);
+        CHECK(ntp_seq_start(&seq,&song,&bus,180,0)==-1);
+        packed[25+256+263]=0;packed[22]=1; /* second sample page overlaps first payload */
+        CHECK(ntp_load(&song,packed,sizeof(packed))==NTP_OK);
+        CHECK(ntp_seq_start(&seq,&song,&bus,180,0)==-1);
+    }
     return EXIT_SUCCESS;
 }
