@@ -1,0 +1,26 @@
+name: Pico 2 cross-build
+on:
+  push:
+    branches:
+      - 'petar/m4-*'
+  workflow_dispatch:
+jobs:
+  rp2350:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: sudo apt-get update && sudo apt-get install -y gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib build-essential cmake ninja-build libusb-1.0-0-dev
+      - run: git clone --depth 1 --branch 2.2.0 https://github.com/raspberrypi/pico-sdk.git "$RUNNER_TEMP/pico-sdk" && git -C "$RUNNER_TEMP/pico-sdk" submodule update --init --depth 1
+      - run: cmake -G Ninja -S players/pico2 -B build-pico -DPICO_SDK_PATH="$RUNNER_TEMP/pico-sdk" -DPICO_BOARD=pico2 -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build-pico
+      - run: arm-none-eabi-size build-pico/npu_pico2.elf
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npu-pico2-m4a
+          path: |
+            build-pico/npu_pico2.uf2
+            build-pico/npu_pico2.elf
+          if-no-files-found: error

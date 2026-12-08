@@ -1,3 +1,22 @@
-# players/pico2
+# M4A — RP2350 flash-backed NTP PCM producer
 
-Reserved for future milestones. No implementation yet.
+Based on M3 preview 2a8f76f (resident and streamed songs human-listening accepted). This is the first Pico target: fixed-memory pull renderer with 44.1 kHz stereo PCM16LE, borrowing an immutable NTP file directly from memory-mapped XIP flash. No full song copy into SRAM, no dynamic allocation in the producer. The bench exercises exactly the proposed A2P1 application endpoint below, renders up to 30 seconds or the natural ending, reports elapsed time and longest block-render time on UART. No USB ECM device/server yet, no BL616 receiver yet, no HDMI playback claim. Boot-to-player for a single embedded song is a bench choice, not a final media-storage scheme.
+
+## Build (Pico SDK 2.2.0, Arm toolchain, Python 3, CMake)
+From repository root, with PICO_SDK_PATH set:
+    cmake -S players/pico2 -B build-pico -DPICO_BOARD=pico2 -DCMAKE_BUILD_TYPE=Release
+    cmake --build build-pico -j2
+For a local song add -DNPU_SONG=/absolute/path/song.ntp when configuring; do not commit third-party songs. Default generated synthetic flow fixture. Install npu_pico2.uf2 via BOOTSEL, then read UART0 GPIO0 TX/GPIO1 RX, 115200 baud, 3.3 V serial only and shared ground. No 5 V signal wiring. USB remains free for future ECM. 512 frames at 44100 Hz = 11.61 ms; record total and worst render time, flash and SRAM usage before enabling networking. Benchmark loop is offline, no realtime pacing/transport. Do not infer USB throughput from it.
+
+## Proposed M10 A2 application extension (review together with a2fpga project)
+Reference M10 A1 at ppuskari/a2fpga_core commit a2e2d6c63b5ddc02793da1664981b7746e012a33. Existing BL616 USB host / Pi ECM device roles, Pi .77.1, BL616 .77.2, TCP 19777. A1 ops 1/2/3 are benchmark only. Do not send these new opcodes to unmodified A1. The new protocol is a proposal, not a registered or deployed receiver. Retain A1 bench operations in future transport; avoid conflict with any newer M10 assignments. Header: ASCII A2P1, one opcode, three reserved zero bytes, uint32 LE payload length; reply opcode OR 0x80. Only one connection/session, one outstanding request, no pipelining. Exact reads handle TCP fragmentation; application adapter accepts complete frames only. Errors close session and mute receiver; no retry of ambiguous pull. Connection teardown calls close and requires OPEN for replay.
+- 0x10 OPEN: uint32 LE requested rate=44100. Reply 8 payload bytes: actual rate uint32, max frames uint32=512. Fixed stereo S16_LE. Starts song from beginning; reject duplicate OPEN. No remote file path operations.
+- 0x11 PULL: uint32 LE credit 1..512 stereo frames. Reply contains at most credit*4 PCM bytes, interleaved Llo Lhi Rlo Rhi. Zero payload indicates EOF; short nonzero only at song end. No extra payload header. Consumer must retain all accepted bytes until SPI reports capacity. No render until valid request and capacity for reply. Pull rate controls renderer; FPGA HDMI clock controls actual playback.
+- 0x12 CLOSE: zero payload; zero payload ACK. Halt renderer. Receiver mutes/clears PCM FIFO on close, error, disconnect, timeout.
+These values need coordination with M10 A2. No new protocol implemented in the a2fpga repo in this milestone.
+
+## Receiver plan
+BL616 requests credit based on actual local capacity, drains into existing SPI SPACE6 FIFO; prime before enabling, use high/low watermarks, cap buffering, mutually exclude local MCU MOD playback and network PCM, count network/SPI underruns, overruns, timeouts, queue high-water. 176400 bytes/s payload; 512 frames = 2048 bytes and ~86.13 pulls/s. 12+4 request +12 reply overhead = 2412 B/s excluding TCP/Ethernet/USB overhead. Existing 2048-frame FPGA FIFO gives ~46.44ms maximum audio, 512-frame threshold ~11.61ms. Initial test with 512 credits, measure worst-case round trip and buffering with MOD/disk/keyboard activity. Existing source has USB CDC-ECM host but physical verification pending. Pico 2 USB FS 12 Mbit/s is distinct from Pi Zero gadget HS; verify enumeration, throughput and power. Use TinyUSB ECM device and lwIP raw API, single-owner task; never generate PCM in USB interrupt. Preserve existing SPI transport and audio modes; no FPGA edit for PCM unless hardware test proves needed.
+
+## Later direct DOC mode
+Existing sound_glu C03C-C03F is Apple-bus access, not a generic BL616 SPI path. Prior Sensei tracker FIFO was removed. Do not invent a register mapping or restore it without review. Remote backend needs exclusive ownership, batched writes including wave blocks, native FPGA IRQ notification/ack, bounded queues and FPGA-side scheduling or latency proof. It cannot simply send PCM into DOC registers. Keep software DOC PCM path as reference and compare equivalent register events before activating FPGA mode.
