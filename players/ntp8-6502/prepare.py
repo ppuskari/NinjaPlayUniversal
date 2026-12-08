@@ -41,8 +41,23 @@ def main():
     validate(b)
     a.out.mkdir(parents=True,exist_ok=True)
     (a.out/"song.ntp").write_bytes(b)
-    values=[(113500627+(1645*v)//2)//(1645*v) for v in PERIOD]
-    (a.out/"frequency.inc").write_text("freq_lo: .byte "+",".join(str(v&255) for v in values)+
-                                    "\nfreq_hi: .byte "+",".join(str(v>>8) for v in values)+"\n")
+    import re
+    h=(Path(__file__).resolve().parents[2]/"engine/ntp/ntp_periods.h").read_text()
+    rows=[list(map(int,re.findall(r"\d+",x))) for x in re.findall(r"\{([^{}]+)\}",h)]
+    assert len(rows)==16 and all(len(r)==72 for r in rows) and rows[0]==PERIOD
+    def table(name,values):
+        return name+":\n"+''.join("    .byte "+",".join(str(x&255) for x in values[i:i+24])+"\n" for i in range(0,len(values),24))
+    out=table("base_lo",PERIOD)+table("base_hi",[x>>8 for x in PERIOD])
+    for i,row in enumerate(rows):
+        d=[a-b for a,b in zip(row,PERIOD)]
+        assert all(-128<=x<128 for x in d)
+        out+=table("tune_"+str(i),d)
+    out+="tune_ptr_lo: .byte "+",".join("<tune_"+str(i) for i in range(16))+"\n"
+    out+="tune_ptr_hi: .byte "+",".join(">tune_"+str(i) for i in range(16))+"\n"
+    f=[0 if p<27 else (113500627+(1645*p)//2)//(1645*p) for p in range(1815)]
+    assert all(x<256 for x in f[512:])
+    out+=".align 256\n"+table("period_freq_lo",f)
+    out+=".align 256\n"+table("period_freq_hi",[v>>8 for v in f[:512]])
+    (a.out/"frequency.inc").write_text(out)
 if __name__=="__main__":
     main()

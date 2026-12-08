@@ -189,8 +189,13 @@ copy_wave:
     ldx #3
 clear_tracks:
     sta selected,x
+    sta tr_vol,x
+    sta tr_per_lo,x
+    sta tr_per_hi,x
+    sta arp_base,x
     dex
     bpl clear_tracks
+    jsr setup_tune
     lda #6
     sta speed
     lda #0
@@ -217,6 +222,10 @@ track_loop:
     sta effect
     jsr get_byte
     sta parameter
+    ldx track
+    sta tr_param,x
+    lda effect
+    sta tr_fx,x
     ; F00 stops now; F01..F1F update ticks per row.
     lda effect
     cmp #15
@@ -233,20 +242,22 @@ remember:
     lda #1
     sta selected,x
 recall:
+    lda effect
+    bne row_halt
+    lda parameter
+    beq row_halt
+    lda note
+    bne save_arp
+    lda arp_base,x
+    sta note
+save_arp:
+    sta arp_base,x
+row_halt:
     lda note
     beq gain
     lda selected,x
     beq gain
-    ; Match sequencer halt of both allocated oscillators.
-    lda osc
-    clc
-    adc #$a0
-    tay
-    lda #3
-    jsr doc_write
-    iny
-    lda #3
-    jsr doc_write
+    jsr halt_pair
 gain:
     lda effect
     cmp #12
@@ -261,37 +272,21 @@ default_gain:
     beq pitch
     ldx song+16          ; instrument default volume
 set_gain:
-    lda gain_table,x
-    pha
-    lda osc
-    clc
-    adc #$40
-    tay
-    pla
-    jsr doc_write
+    txa
+    ldx track
+    sta tr_vol,x
+    jsr write_gain
 pitch:
     lda note
     beq next_track
     ldx track
     lda selected,x
     beq next_track
-    ldx note
-    dex
-    lda freq_lo,x
-    pha
-    ldy osc
-    pla
-    jsr doc_write
-    ldx note
-    dex
-    lda freq_hi,x
-    pha
-    lda osc
-    clc
-    adc #$20
-    tay
-    pla
-    jsr doc_write
+    jsr start_note
+    jmp next_track
+start_note:
+    jsr note_period
+    jsr write_freq
     lda osc
     clc
     adc #$80
@@ -315,6 +310,7 @@ pitch:
     asl
     asl
     jsr doc_write
+    rts
 next_track:
     inc track
     lda track
@@ -322,13 +318,29 @@ next_track:
     beq wait_row
     jmp track_loop
 wait_row:
+    lda #0
+    sta arp_phase
     lda speed
     sta ticks_left
 wait_tick:
     jsr wait_one_tick
-    bcs stop
+    bcc :+
+    jmp stop
+:
     dec ticks_left
-    bne wait_tick
+    beq advance_row
+    inc arp_phase
+    lda arp_phase
+    cmp #3
+    bcc :+
+    lda #0
+    sta arp_phase
+:
+    jsr effects_tick
+    bcc wait_tick
+    PRINT effect_error
+    jmp stop
+advance_row:
     inc row_count
     lda row_count
     cmp #64
@@ -336,7 +348,9 @@ wait_tick:
     inc order_index
     lda order_index
     cmp song+8
-    beq stop
+    bne :+
+    jmp stop
+:
     lda #0
     sta row_count
     jsr select_pattern
@@ -646,7 +660,7 @@ pending: .byte 0
 timeout: .byte 0
 cleanup_timeout: .byte 0
 allow_stale: .byte 0
-prompt: .byte 13,"NINJAPLAY M5C2 - MB/DOC SLOT 1-7?",13,0
+prompt: .byte 13,"NINJAPLAY M5D1 - MB/DOC SLOT 1-7?",13,0
 warning: .byte "SHARED; MB IOSEL + DEVSEL SAME SLOT.",13,"STOPS ALL DOC VOICES; OVERWRITES SAMPLE RAM.",13,"RESERVES CANDIDATE T1. NO OTHER TIMER USER.",13,"Y TO PLAY:",13,0
 left_msg: .byte "LEFT T1 CANDIDATE.",13,0
 right_msg: .byte "RIGHT T1 CANDIDATE.",13,0
@@ -672,6 +686,258 @@ row_count: .byte 0
 speed: .byte 0
 ticks_left: .byte 0
 selected: .res 4,0
+; M5D1 effects: one instrument, same state semantics as native NTP.
+; Table: signed period delta from untuned note plus exact frequency LUT.
+setup_tune:
+    lda song+17
+    and #15
+    tax
+    lda tune_ptr_lo,x
+    sta delta_read+1
+    lda tune_ptr_hi,x
+    sta delta_read+2
+    rts
+note_period:
+    ldy note
+    dey
+delta_read:
+    lda tune_0,y
+    sta delta
+    lda #0
+    bit delta
+    bpl :+
+    lda #$ff
+:
+    sta delta_hi
+    ldx track
+    lda base_lo,y
+    clc
+    adc delta
+    sta tr_per_lo,x
+    lda base_hi,y
+    adc delta_hi
+    sta tr_per_hi,x
+    rts
+; Exact rounded C engine frequency, indexed by current 16-bit period.
+write_freq:
+    ldx track
+    lda tr_per_hi,x
+    clc
+    adc #>period_freq_lo
+    sta freq_read_lo+2
+    ldy tr_per_lo,x
+freq_read_lo:
+    lda period_freq_lo,y
+    pha
+    ldy osc
+    pla
+    jsr doc_write
+    ldx track
+    lda tr_per_hi,x
+    cmp #2
+    bcs high_zero
+    clc
+    adc #>period_freq_hi
+    sta freq_read_hi+2
+    ldy tr_per_lo,x
+freq_read_hi:
+    lda period_freq_hi,y
+    jmp high_ready
+high_zero:
+    lda #0
+high_ready:
+    pha
+    lda osc
+    clc
+    adc #$20
+    tay
+    pla
+    jmp doc_write
+write_gain:
+    ldx track
+    lda tr_vol,x
+    tax
+    lda gain_table,x
+    pha
+    lda osc
+    clc
+    adc #$40
+    tay
+    pla
+    jmp doc_write
+halt_pair:
+    lda osc
+    clc
+    adc #$a0
+    tay
+    lda #3
+    jsr doc_write
+    iny
+    lda #3
+    jmp doc_write
+effects_tick:
+    lda #0
+    sta track
+fx_track:
+    lda track
+    asl
+    sta osc
+    ldx track
+    lda tr_fx,x
+    bne :+
+    jmp fx_arp
+:
+    cmp #1
+    bne :+
+    jmp fx_up
+:
+    cmp #2
+    bne :+
+    jmp fx_down
+:
+    cmp #10
+    bne :+
+    jmp fx_vol
+:
+    jmp fx_next
+fx_arp:
+    lda tr_param,x
+    bne :+
+    jmp fx_next_jump
+:
+    lda arp_base,x
+    bne :+
+    jmp fx_next_jump
+:
+    lda selected,x
+    bne :+
+    jmp fx_next_jump
+:
+    lda arp_phase
+    beq arp_root
+    cmp #1
+    beq arp_high
+    lda tr_param,x
+    and #15
+    jmp arp_add
+arp_high:
+    lda tr_param,x
+    lsr
+    lsr
+    lsr
+    lsr
+    jmp arp_add
+arp_root:
+    lda #0
+arp_add:
+    clc
+    adc arp_base,x
+    cmp #73
+    bcc :+
+    sec
+    rts
+:
+    sta note
+    jsr halt_pair
+    jsr start_note
+fx_next_jump:
+    jmp fx_next
+fx_up:
+    lda tr_per_lo,x
+    ora tr_per_hi,x
+    bne :+
+    jmp fx_next
+:
+    lda tr_per_lo,x
+    sec
+    sbc tr_param,x
+    sta tr_per_lo,x
+    lda tr_per_hi,x
+    sbc #0
+    sta tr_per_hi,x
+    bcc clamp_low
+    bne emit_freq
+    lda tr_per_lo,x
+    cmp #27
+    bcs emit_freq
+clamp_low:
+    lda #27
+    sta tr_per_lo,x
+    lda #0
+    sta tr_per_hi,x
+    jmp emit_freq
+fx_down:
+    lda tr_per_lo,x
+    ora tr_per_hi,x
+    bne :+
+    jmp fx_next
+:
+    lda tr_per_lo,x
+    clc
+    adc tr_param,x
+    sta tr_per_lo,x
+    lda tr_per_hi,x
+    adc #0
+    sta tr_per_hi,x
+    cmp #>1814
+    bcc emit_freq
+    bne clamp_high
+    lda tr_per_lo,x
+    cmp #<1814
+    bcc emit_freq
+clamp_high:
+    lda #<1814
+    sta tr_per_lo,x
+    lda #>1814
+    sta tr_per_hi,x
+emit_freq:
+    jsr write_freq
+    jmp fx_next
+fx_vol:
+    lda tr_param,x
+    lsr
+    lsr
+    lsr
+    lsr
+    beq vol_down
+    clc
+    adc tr_vol,x
+    cmp #65
+    bcc vol_store
+    lda #64
+    bne vol_store
+vol_down:
+    lda tr_param,x
+    and #15
+    sta delta
+    lda tr_vol,x
+    sec
+    sbc delta
+    bcs vol_store
+    lda #0
+vol_store:
+    sta tr_vol,x
+    jsr write_gain
+fx_next:
+    inc track
+    lda track
+    cmp #4
+    beq fx_done
+    jmp fx_track
+fx_done:
+    clc
+    rts
+arp_phase: .byte 0
+delta: .byte 0
+delta_hi: .byte 0
+check_note: .byte 0
+tr_fx: .res 4,0
+tr_param: .res 4,0
+tr_vol: .res 4,0
+tr_per_lo: .res 4,0
+tr_per_hi: .res 4,0
+arp_base: .res 4,0
+effect_error: .byte "ARPEGGIO NOTE OUT OF RANGE.",13,0
 .include "frequency.inc"
 gain_table:
 .repeat 65,I
@@ -950,6 +1216,7 @@ route_check:
     jmp invalid_near
 :
     lda song+17
+    and #$f0
     REQUIRE_EQ 0
     lda song+19
     REQUIRE_EQ 0
@@ -1012,25 +1279,59 @@ invalid_near:
 cell_check:
     jsr get_byte
     cmp #73
-    bcs invalid
+    bcc :+
+    jmp invalid
+:
+    sta check_note
     jsr get_byte
     cmp #2
-    bcs invalid
+    bcc :+
+    jmp invalid
+:
     jsr get_byte
     sta effect
     jsr get_byte
     ldx effect
     beq arpeggio_check
+    cpx #1
+    beq cell_done
+    cpx #2
+    beq cell_done
+    cpx #10
+    beq cell_done
     cpx #12
     beq cell_done
     cpx #15
-    bne invalid
+    beq :+
+    jmp invalid
+:
     cmp #32
-    bcs invalid
+    bcc :+
+    jmp invalid
+:
     bcc cell_done
 arpeggio_check:
-    cmp #0
-    bne invalid
+    pha
+    and #15
+    clc
+    adc check_note
+    cmp #73
+    bcs bad_arp_check
+    pla
+    lsr
+    lsr
+    lsr
+    lsr
+    clc
+    adc check_note
+    cmp #73
+    bcc cell_done
+    bcc :+
+    jmp invalid
+:
+bad_arp_check:
+    pla
+    jmp invalid
 cell_done:
     lda read_cell+1
     cmp copy_wave+1
