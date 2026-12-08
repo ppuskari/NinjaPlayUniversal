@@ -15,12 +15,14 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y cc65
       - run: python -m pip install py65==1.2.0
       - run: python players/ntp8-6502/build.py --out build-6502
-      - run: python tests/test_ntp8_via.py build-6502/NTP8.SYSTEM build-6502/song.ntp
+      - run: python players/ntp8-6502/make_order_fixture.py build-6502/ORDER.NTP
+      - run: python tests/test_ntp8_file.py build-6502/NTP8.SYSTEM build-6502/song.ntp build-6502/ORDER.NTP
       - uses: actions/upload-artifact@v4
         with:
-          name: NTP8-M5B
+          name: NTP8-M5C
           path: |
             build-6502/NTP8.SYSTEM
             build-6502/song.ntp
+            build-6502/ORDER.NTP
             build-6502/player.map
           if-no-files-found: error
