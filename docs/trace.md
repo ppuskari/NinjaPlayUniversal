@@ -1,0 +1,7 @@
+# M0 logical DOC trace contract
+
+JSON Lines, one event per successful logical bus transaction: cycle (uint64), op (R/W), space (reg/wave), addr (0..255 or 0..65535), value (byte). File order preserves ties. Capture reads as well as writes because IRQ status and other reads can affect state. The current memory backend is only a test double; it has no oscillator, IRQ or timing behavior.
+
+A capture manifest must record emulator version/commit, ROM hash, song SHA-256, player version/build hash, exact clock/timebase, capture start, reset state, channel doubling, volume, initial DOC register/wave state or full initialization trace, and PCM sample rate/routing if PCM is captured. Record emulator IRQ assertion/ack and tick/row markers separately in the next schema revision; do not fabricate these from bus transactions. Normalize initial state before comparing. The comparator checks strict event order, bytes and timestamp (optional tolerance in identical units). `--ignore-cycle` is diagnostic only; it does not establish timing fidelity. Comparing different CPU clocks requires a common timebase or phase-based alignment. Extra polling reads and different valid write sequences may require semantic state comparison later.
+
+C logging is intentionally host-only at M0: stdio is not appropriate in a realtime IRQ/audio path. A future fixed-capacity binary capture ring must detect dropped events and invalidate the capture. The slot transport, emulator hooks, PCM and cycle budget tests are not implemented yet.

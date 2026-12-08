@@ -1,0 +1,12 @@
+/build*/
+/local/
+/reference/local/
+/toolchains/local/
+__pycache__/
+*.pyc
+*.wav
+*.rom
+*.2mg
+*.po
+*.dsk
+*.zip
