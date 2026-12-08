@@ -4,17 +4,22 @@
 static unsigned freq(unsigned period) {uint32_t d=1645u*period;return (113500627u+d/2u)/d;}
 static int w(ntp_seq *p,uint64_t t,unsigned a,unsigned v){return npu_bus_write(p->bus,t,NPU_REG,(uint16_t)a,(uint8_t)v);}
 static int frequency(ntp_seq *p,uint64_t t,unsigned osc,unsigned f){return w(p,t,osc,f&255u)||w(p,t,32+osc,f>>8)?-1:0;}
+static unsigned paired(unsigned type) {return type==1||type==2||type==6;}
 static int valid(const ntp_song *s,unsigned *page){
     unsigned i,j,k; uint8_t used[256]={0};
     if(!s||!s->file.data) return -1;
     for(i=0;i<s->instrument_count;i++){
         const ntp_instrument *a=&s->instruments[i]; unsigned n=256u<<((a->doc_size>>3)&7u), base=a->doc_page*256u;
-        if((a->type!=0&&a->type!=4&&a->type!=5)||!a->length||a->length>n||base%n||base+a->length>65536u) return -1;
-        if(a->type==5 && a->length!=n) return -1;
+        if(a->type>7||!a->length||a->length>n||base%n||base+a->length>65536u) return -1;
+        if((a->type&4u) && a->length!=n) return -1;
+        if((a->type&3u)==2 && (i+1u>=s->instrument_count || (s->instruments[i+1].type&3u)!=3)) return -1;
+        if((a->type&3u)==3 && (!i || (s->instruments[i-1].type&3u)!=2)) return -1;
         for(j=base/256;j<(base+n)/256;j++) {if(used[j]) return -1;used[j]=1;}
     }
     for(i=0;i<s->pattern_count;i++) for(j=0;j<64;j++) for(k=0;k<s->track_count;k++){
         ntp_cell c;if(ntp_get_cell(s,i,j,k,&c)!=NTP_OK||c.note>72||c.instrument>s->instrument_count) return -1;
+        if(c.instrument){unsigned type=s->instruments[c.instrument-1].type;
+            if((type&3u)==3 || (paired(type)&&(s->tracks[k].oscillator_count!=2||(s->tracks[k].oscillator&1u)))) return -1;}
         if(!(c.effect<=7||c.effect==10||c.effect==12||c.effect==15)) return -1;
         if(c.effect==0 && c.parameter && c.note &&
            c.note+((c.parameter>>4)>(c.parameter&15)?(c.parameter>>4):(c.parameter&15))>72) return -1;
@@ -33,32 +38,65 @@ int ntp_seq_start(ntp_seq *p,const ntp_song *s,npu_bus *b,unsigned volume,uint64
     if(frequency(p,t,31,249)||w(p,t,95,0)||w(p,t,159,page)||w(p,t,223,0)||w(p,t,191,8))return -1;
     p->playing=1;return 0;
 }
+static unsigned voice_count(const ntp_seq *p,unsigned i) {
+    unsigned n=p->track[i].sounding;
+    return n&&paired(p->song->instruments[n-1].type)?2:1;
+}
 static int track_freq(ntp_seq *p,uint64_t t,unsigned i,unsigned period) {
-    const ntp_track *tr=&p->song->tracks[i]; unsigned j;
-    for(j=0;j<tr->oscillator_count;j++) if(frequency(p,t,tr->oscillator+j,freq(period))) return -1;
+    const ntp_track *tr=&p->song->tracks[i]; unsigned j,n=voice_count(p,i),f=freq(period);
+    for(j=0;j<n;j++)if(w(p,t,tr->oscillator+j,f&255u))return -1;
+    for(j=0;j<n;j++)if(w(p,t,32+tr->oscillator+j,f>>8))return -1;
     return 0;
 }
 static int track_gain(ntp_seq *p,uint64_t t,unsigned i,unsigned volume) {
     const ntp_track *tr=&p->song->tracks[i]; unsigned j;
-    for(j=0;j<tr->oscillator_count;j++) if(w(p,t,64+tr->oscillator+j,volume*p->play_volume/64)) return -1;
+    for(j=0;j<voice_count(p,i);j++) if(w(p,t,64+tr->oscillator+j,volume*p->play_volume/64)) return -1;
     return 0;
 }
 static int track_volume(ntp_seq *p,uint64_t t,unsigned i) {return track_gain(p,t,i,p->track[i].volume);}
 static int halt_track(ntp_seq *p,uint64_t t,unsigned i) {
     const ntp_track *tr=&p->song->tracks[i]; unsigned j;
+    p->track[i].attack_irq=0;
     for(j=0;j<tr->oscillator_count;j++) if(w(p,t,160+tr->oscillator+j,3)) return -1;
+    return 0;
+}
+static int select_sounding(ntp_seq *p,unsigned i) {
+    ntp_seq_track *v=&p->track[i]; const ntp_track *tr=&p->song->tracks[i];
+    unsigned type;
+    if(!v->instrument)return 0;
+    type=p->song->instruments[v->instrument-1].type;
+    if(paired(type)&&(tr->oscillator_count!=2||(tr->oscillator&1u)))return -1;
+    v->sounding=v->instrument;
     return 0;
 }
 static int note_on(ntp_seq *p,uint64_t t,unsigned i,unsigned note) {
     ntp_seq_track *v=&p->track[i]; const ntp_track *tr=&p->song->tracks[i];
-    const ntp_instrument *a; unsigned osc=tr->oscillator;
+    const ntp_instrument *a,*b; unsigned osc=tr->oscillator,ctl=tr->channel*16u,ca,cb=0,n;
     if(!note||!v->instrument) return 0;
-    if(note>72) return -1;
-    a=&p->song->instruments[v->instrument-1];
+    if(note>72||select_sounding(p,i)) return -1;
+    a=&p->song->instruments[v->sounding-1]; b=a;
+    n=voice_count(p,i);
+    ca=a->type==5?0:2;
+    v->attack_irq=0;
+    if(a->type==1){ca=6;cb=7;}
+    else if((a->type&3u)==2){b=a+1;ca=(b->type&4u)?6:14;cb=(b->type&4u)?1:7;v->attack_irq=(uint8_t)(ca==14);}
     v->note=(uint8_t)note; v->period=ntp_periods[a->finetune_raw&15][note-1];
-    if(track_freq(p,t,i,v->period)||w(p,t,128+osc,a->doc_page)||w(p,t,192+osc,a->doc_size)||
-       w(p,t,160+osc,tr->channel*16u|(a->type==5?0:2))) return -1;
+    if(track_freq(p,t,i,v->period)||w(p,t,128+osc,a->doc_page)||(n==2&&w(p,t,129+osc,b->doc_page))||
+       w(p,t,192+osc,a->doc_size)||(n==2&&w(p,t,193+osc,b->doc_size))||
+       w(p,t,160+osc,ctl|ca)||(n==2&&w(p,t,161+osc,ctl|cb))) return -1;
     return 0;
+}
+static int attack_end(ntp_seq *p,uint64_t t,unsigned osc) {
+    unsigned i;
+    for(i=0;i<p->song->track_count;i++){
+        ntp_seq_track *v=&p->track[i];const ntp_track *tr=&p->song->tracks[i];
+        if(tr->oscillator==osc&&v->attack_irq){
+            const ntp_instrument *loop=&p->song->instruments[v->sounding];
+            v->attack_irq=0;p->attack_irqs++;
+            return w(p,t,128+osc,loop->doc_page)||w(p,t,192+osc,loop->doc_size)||w(p,t,160+osc,tr->channel*16u|7u)?-1:0;
+        }
+    }
+    return -1;
 }
 /* 64-phase sine, rounded to integral depth units, using a Q15 quarter wave. */
 static int modulation(unsigned depth,unsigned phase) {
@@ -135,7 +173,8 @@ static int effect_tick(ntp_seq *p,uint64_t t,unsigned i) {
 int ntp_seq_irq(ntp_seq *p,uint64_t t){
     unsigned i;uint8_t status;const ntp_song *s;
     if(!p||!p->playing)return -1;
-    if(npu_bus_read(p->bus,t,NPU_REG,224,&status)||status!=62)return -1;
+    if(npu_bus_read(p->bus,t,NPU_REG,224,&status)||status>62||(status&1u))return -1;
+    if(status!=62)return attack_end(p,t,status>>1);
     p->ticks++;s=p->song;
     if(p->tick==0){
         ntp_cell cells[31];unsigned speed=p->speed,tempo=0,stop=0;
@@ -145,6 +184,10 @@ int ntp_seq_irq(ntp_seq *p,uint64_t t){
             ntp_seq_track *v=&p->track[i];
             if(ntp_get_cell(s,s->order.data[p->order],p->row,i,&cells[i])!=NTP_OK)return -1;
             if(cells[i].effect==0&&cells[i].parameter&&!cells[i].note) cells[i].note=v->arp_base;
+            if(cells[i].instrument&&!cells[i].note&&v->sounding){
+                unsigned type=s->instruments[v->sounding-1].type;
+                if(type==1||type==2)cells[i].note=v->note;
+            }
             if(cells[i].effect!=3&&cells[i].note&&(cells[i].instrument||v->instrument)&&halt_track(p,t,i))return -1;
         }
         for(i=0;i<s->track_count;i++){
@@ -152,6 +195,7 @@ int ntp_seq_irq(ntp_seq *p,uint64_t t){
             v->effect=c.effect;v->parameter=c.parameter;
             if(c.effect==0&&c.parameter&&c.note)v->arp_base=c.note;
             if(c.instrument){v->instrument=c.instrument;v->volume=s->instruments[c.instrument-1].volume;}
+            if(c.effect!=3&&c.note&&select_sounding(p,i))return -1;
             if(c.effect==12)v->volume=c.parameter>64?64:c.parameter;
             if((c.instrument||c.effect==12)&&track_volume(p,t,i))return -1;
             if(c.effect==1||c.effect==2||(c.effect==3&&c.parameter))v->slide_speed=c.parameter;
