@@ -13,6 +13,7 @@ class Memory(ViaMemory):
         ret=self.ram[0x100+((sp+1)&255)]|(self.ram[0x100+((sp+2)&255)]<<8)
         op=self.ram[ret+1];p=self.ram[ret+2]|(self.ram[ret+3]<<8)
         if op not in (0xc8,0xd1,0xca,0xcc):
+            if op==0x40:assert self.ram[0xbf60:0xbf6e]==b'\xff'*14 and not self.opened
             if op==0x65:self.quit=True
             return super().dispatch_mli()
         self.mli.append(op);c.p&=~1
@@ -20,9 +21,12 @@ class Memory(ViaMemory):
         if op==0xc8:
             assert self.ram[p]==3 and word(p+3)==0xb000 and not self.opened
             path=word(p+1);self.read_path=bytes(self.ram[path+1:path+1+self.ram[path]])
-            assert self.ram[0xbf60:0xbf6e]==b'\xff'*14
+            assert not any(self.ram[0xbf60:0xbf6e])
+            assert not self.ram[0xbf6e]&0xf0
             if self.fail=="open":c.p|=1;c.a=0x46
-            else:self.opened=True;self.ram[p+5]=2
+            else:
+                self.opened=True;self.ram[p+5]=2
+                self.ram[0xbf6e]|=0xf0
         else:
             assert self.opened and self.ram[p+1]==2
             if op==0xd1:
@@ -32,11 +36,16 @@ class Memory(ViaMemory):
                 assert self.ram[p]==4 and word(p+2)==0x4000 and word(p+4)==len(self.song)
                 assert len(self.song)<=0x7000
                 n=len(self.song)-(self.fail=="short")
-                self.ram[0x4000:0x4000+n]=self.song[:n]
-                self.ram[p+6:p+8]=n.to_bytes(2,"little")
+                # Real MLI rejects protected destination pages ($56).
+                if any(self.ram[0xbf58+(page>>3)] & (0x80>>(page&7)) for page in range(0x40,0x40+(n+255)//256)):
+                    c.p|=1;c.a=0x56
+                else:
+                    self.ram[0x4000:0x4000+n]=self.song[:n]
+                    self.ram[p+6:p+8]=n.to_bytes(2,"little")
             else:
                 assert self.ram[p]==1
                 self.opened=False
+                self.ram[0xbf6e]&=0x0f
         c.sp=(sp+2)&255;c.pc=(ret+4)&65535;return True
 def run(program,song,**kw):
     m=Memory(program,song,**kw);c=MPU(memory=m,pc=0x2000);m.cpu=c

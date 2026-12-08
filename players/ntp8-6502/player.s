@@ -593,7 +593,7 @@ allocated: .byte 0
 armed: .byte 0
 pending: .byte 0
 timeout: .byte 0
-prompt: .byte 13,"NINJAPLAY M5C - MB/DOC SLOT 1-7?",13,0
+prompt: .byte 13,"NINJAPLAY M5C1 - MB/DOC SLOT 1-7?",13,0
 warning: .byte "SHARED; MB IOSEL + DEVSEL SAME SLOT.",13,"STOPS ALL DOC VOICES; OVERWRITES SAMPLE RAM.",13,"RESERVES CANDIDATE T1. NO OTHER TIMER USER.",13,"Y TO PLAY:",13,0
 left_msg: .byte "LEFT T1 CANDIDATE.",13,0
 right_msg: .byte "RIGHT T1 CANDIDATE.",13,0
@@ -623,7 +623,8 @@ gain_table:
     .byte (I*180)/64
 .endrepeat
 ; File acquisition precedes timer allocation and any destructive hardware writes.
-; Reserve $4000-$AFFF using ProDOS bitmap; $B000-$B3FF must be free for OPEN.
+; Check $4000-$AFFF and $B000-$B3FF are free before OPEN.
+; READ must target unprotected pages. Reserve song pages after CLOSE.
 ; The loader owns only its own file handle.
 key:
     lda KBD
@@ -682,12 +683,14 @@ default_copy:
     dex
     bpl default_copy
 path_ready:
-    jsr reserve_memory
+    jsr check_memory
     bcc :+
     PRINT mem_error
     sec
     rts
 :
+    lda #$c8
+    sta io_stage
     jsr MLI
     .byte $c8
     .word open_params
@@ -698,6 +701,8 @@ path_ready:
     sta eof_ref
     sta read_ref
     sta close_ref
+    lda #$d1
+    sta io_stage
     jsr MLI
     .byte $d1
     .word eof_params
@@ -728,6 +733,8 @@ length_ok:
     sta request
     lda eof_size+1
     sta request+1
+    lda #$ca
+    sta io_stage
     jsr MLI
     .byte $ca
     .word read_params
@@ -750,6 +757,7 @@ length_ok:
 :
     jsr validate_song
     bcs format_error
+    jsr reserve_memory
     PRINT loaded_msg
     clc
     rts
@@ -773,6 +781,9 @@ format_error:
 disk_error:
     sta last_error
     PRINT io_msg
+    lda io_stage
+    jsr $fdda
+    PRINT io_code_msg
     lda last_error
     jsr $fdda ; PRBYTE in monitor
     lda #$8d
@@ -783,8 +794,15 @@ close_file:
     jsr MLI
     .byte $cc
     .word close_params
+    bcc :+
+    pha
+    lda #$cc
+    sta io_stage
+    pla
+    sec
+:
     rts
-reserve_memory:
+check_memory:
     ldx #0
 check_bitmap:
     lda $bf60,x
@@ -795,6 +813,9 @@ check_bitmap:
     lda $bf6e
     and #$f0
     bne unavailable
+    clc
+    rts
+reserve_memory:
     lda #$ff
     ldx #13
 mark_bitmap:
@@ -984,6 +1005,7 @@ pattern_hi: .byte 0
 order_index: .byte 0
 reserved: .byte 0
 last_error: .byte 0
+io_stage: .byte 0
 path: .res 65,0
 default_path: .byte 23,"/PRODOS.2.4.3/TONES.NTP"
 open_params: .byte 3
@@ -1003,6 +1025,7 @@ file_prompt: .byte "NTP PATH (RETURN = TONES.NTP ON TEST DISK):",13,0
 loaded_msg: .byte "NTP LOADED AND VALIDATED.",13,0
 mem_error: .byte "NOT ENOUGH FREE MAIN RAM.",13,0
 format_msg: .byte "UNSUPPORTED OR DAMAGED NTP V0 FILE.",13,0
-io_msg: .byte "PRODOS FILE ERROR $",0
+io_msg: .byte "PRODOS MLI $",0
+io_code_msg: .byte " ERROR $",0
 press_key: .byte "PRESS ANY KEY TO RETURN.",13,0
 
