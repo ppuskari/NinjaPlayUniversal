@@ -180,7 +180,9 @@ next_chunk:
     bne read
 partial:
     lda remaining
-    beq finish_upload
+    bne :+
+    jmp finish_upload
+:
     sta request
     lda #0
     sta request+1
