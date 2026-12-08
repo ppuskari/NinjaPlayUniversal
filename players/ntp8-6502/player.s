@@ -344,17 +344,17 @@ advance_row:
     inc row_count
     lda row_count
     cmp #64
-    bne :+
+    bne row_ready
     inc order_index
     lda order_index
     cmp song+8
-    bne :+
+    bne order_ready
     jmp stop
-:
+order_ready:
     lda #0
     sta row_count
     jsr select_pattern
-:
+row_ready:
     jmp next_row
 stop:
     jsr disarm_timer

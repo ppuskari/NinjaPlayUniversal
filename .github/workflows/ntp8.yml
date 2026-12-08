@@ -21,7 +21,6 @@ jobs:
       - run: cc -std=c99 -O2 -Iengine/ntp -Iengine/es5503 tests/ntp8_native_trace.c engine/ntp/ntp_seq.c engine/ntp/ntp_load.c engine/es5503/doc_bus.c -o build-6502/native-trace
       - run: python tests/test_ntp8_effects.py build-6502/NTP8.SYSTEM build-6502/EFFECTS.NTP build-6502/native-trace
       - uses: actions/upload-artifact@v4
-        if: always()
         with:
           name: NTP8-M5D1
           path: |
