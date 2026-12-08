@@ -8,7 +8,8 @@ KBD = $C000
 KBDSTRB = $C010
 MLI = $BF00
 GLU = $C080
-song = $5000
+song = $6000
+STAGE = $AF00
 IOBUF = $B000
 .macro PRINT msg
     .local loop, done
@@ -205,6 +206,11 @@ partial_chunk:
     lda tail_count
 set_chunk:
     sta chunk_limit
+    jsr read_chunk
+    bcc :+
+    jmp upload_failed
+:
+    ldx slot_offset
     lda #$65
     sta GLU,x
     lda #0
@@ -213,7 +219,7 @@ set_chunk:
     sta GLU+3,x
     ldy #0
 copy_wave:
-    lda song,y
+    lda STAGE,y
 wave_store:
     sta GLU+1
     lda direct_verify
@@ -231,10 +237,6 @@ upload_next_byte:
     sta GLU,x
     lda upload_dest
     sta GLU+3,x
-    lda copy_wave+1
-    sta verify_wave+1
-    lda copy_wave+2
-    sta verify_wave+2
     ldy #0
 verify_byte:
     tya
@@ -252,7 +254,7 @@ verify_byte:
 :
     lda GLU+$0b,x
 verify_wave:
-    cmp song,y
+    cmp STAGE,y
     beq :+
     jmp upload_failed
 :
@@ -262,7 +264,6 @@ verify_wave:
 next_upload_chunk:
     lda chunk_limit
     bne advance_tail
-    inc copy_wave+2
     inc upload_dest
     dec pages_left
     bne upload_chunk_jump
@@ -270,11 +271,6 @@ next_upload_chunk:
     bne upload_chunk_jump
     beq next_upload_inst
 advance_tail:
-    clc
-    adc copy_wave+1
-    sta copy_wave+1
-    bcc next_upload_inst
-    inc copy_wave+2
 next_upload_inst:
     inc upload_inst
     lda song+6
@@ -284,6 +280,11 @@ next_upload_inst:
 upload_chunk_jump:
     jmp upload_chunk
 all_uploaded:
+    jsr close_file
+    bcc :+
+    jmp upload_failed
+:
+    jsr reserve_memory
     lda direct_verify
     beq no_verify_msg
     PRINT verified_msg
@@ -712,6 +713,10 @@ alloc_failed:
 no_doc:
     PRINT missing
 quit:
+    lda file_open
+    beq :+
+    jsr close_file
+:
     PRINT press_key
     jsr key
     jsr release_memory
@@ -991,7 +996,7 @@ pending: .byte 0
 timeout: .byte 0
 cleanup_timeout: .byte 0
 allow_stale: .byte 0
-prompt: .byte 13,"NINJAPLAY M5E4 - MB/DOC SLOT 1-7?",13,0
+prompt: .byte 13,"NINJAPLAY M5F1 - MB/DOC SLOT 1-7?",13,0
 warning: .byte "SHARED; MB IOSEL + DEVSEL SAME SLOT.",13,"STOPS ALL DOC VOICES; OVERWRITES SAMPLE RAM.",13,"RESERVES CANDIDATE T1. NO OTHER TIMER USER.",13,"Y TO PLAY:",13,0
 left_msg: .byte "LEFT T1 CANDIDATE.",13,0
 right_msg: .byte "RIGHT T1 CANDIDATE.",13,0
@@ -2012,10 +2017,13 @@ path_ready:
     bcc :+
     jmp disk_error
 :
+    lda #1
+    sta file_open
     lda file_ref
     sta eof_ref
     sta read_ref
     sta close_ref
+    sta mark_ref
     lda #$d1
     sta io_stage
     jsr MLI
@@ -2024,58 +2032,101 @@ path_ready:
     bcc :+
     jmp close_error
 :
+    ; Read the fixed header, then only instrument/order/pattern data.
+    ; File can exceed main memory; sample payload is staged separately.
     lda eof_size+2
-    beq :+
+    cmp #2
+    bcc :+
     jmp close_format
 :
-    lda eof_size+1
-    cmp #$60
-    bcc length_ok
-    beq :+
-    jmp close_format
-:
-    lda eof_size
-    beq :+
-    jmp close_format
-:
-length_ok:
-    lda eof_size+1
-    cmp #5
-    bcs :+
-    jmp close_format
-:
-    lda eof_size
+    lda #<song
+    sta read_addr
+    lda #>song
+    sta read_addr+1
+    lda #9
     sta request
-    lda eof_size+1
+    lda #0
     sta request+1
-    lda #$ca
-    sta io_stage
-    jsr MLI
-    .byte $ca
-    .word read_params
+    jsr read_exact
     bcc :+
-    jmp close_error
-:
-    lda transferred
-    cmp request
-    beq :+
     jmp close_format
 :
-    lda transferred+1
-    cmp request+1
-    beq :+
-    jmp close_format
-:
-    jsr close_file
+    lda song+6
+    beq score_invalid
+    cmp #32
+    bcs score_invalid
+    lda song+7
+    beq score_invalid
+    cmp #20
+    bcs score_invalid
+    lda song+8
+    beq score_invalid
+    ; Header + orders + pattern bytes; 31 records fit in one header page.
+    lda song+6
+    asl
+    asl
+    asl
+    sec
+    sbc song+6
+    clc
+    adc #13
+    clc
+    adc song+8
+    sta score_lo
+    lda #0
+    adc #0
+    sta score_hi
+    lda song+7
+    asl
+    asl
+    clc
+    adc score_hi
+    sta score_hi
+    cmp #$4f
+    bcs score_invalid
+    sec
+    lda score_lo
+    sbc #9
+    sta request
+    lda score_hi
+    sbc #0
+    sta request+1
+    lda #<(song+9)
+    sta read_addr
+    lda #>(song+9)
+    sta read_addr+1
+    jsr read_exact
     bcc :+
-    jmp disk_error
+    jmp close_format
 :
     jsr validate_song
-    bcs format_error
-    jsr reserve_memory
+    bcc :+
+    jmp close_format
+:
+    ; First pass checks every sample before any DOC or VIA write.
+    jsr validate_sample_stream
+    bcc :+
+    jmp close_format
+:
+    lda score_lo
+    sta mark_pos
+    lda score_hi
+    sta mark_pos+1
+    lda #0
+    sta mark_pos+2
+    jsr MLI
+    .byte $d0
+    .word mark_params
+    bcc :+
+    lda #$d0
+    sta io_stage
+    jmp close_format
+:
     PRINT loaded_msg
     clc
     rts
+score_invalid:
+    jmp close_format
 close_error:
     sta last_error
     jsr close_file
@@ -2109,21 +2160,25 @@ close_file:
     jsr MLI
     .byte $cc
     .word close_params
-    bcc :+
+    bcs close_failed
+    lda #0
+    sta file_open
+    clc
+    rts
+close_failed:
     pha
     lda #$cc
     sta io_stage
     pla
     sec
-:
     rts
 check_memory:
     ldx #0
 check_bitmap:
-    lda $bf62,x
+    lda $bf64,x
     bne unavailable
     inx
-    cpx #12
+    cpx #10
     bne check_bitmap
     lda $bf6e
     and #$f0
@@ -2132,9 +2187,9 @@ check_bitmap:
     rts
 reserve_memory:
     lda #$ff
-    ldx #11
+    ldx #9
 mark_bitmap:
-    sta $bf62,x
+    sta $bf64,x
     dex
     bpl mark_bitmap
     lda #1
@@ -2148,9 +2203,9 @@ release_memory:
     lda reserved
     beq released
     lda #0
-    ldx #11
+    ldx #9
 unmark_bitmap:
-    sta $bf62,x
+    sta $bf64,x
     dex
     bpl unmark_bitmap
     sta reserved
@@ -2181,7 +2236,7 @@ skip_count:
     bne :+
     jmp invalid_near
 :
-    cmp #24
+    cmp #20
     bcc :+
     jmp invalid_near
 :
@@ -2375,46 +2430,53 @@ header_done:
     asl
     clc
     adc pattern_hi
-    sta copy_wave+2
+    sta pattern_end_hi
     lda pattern_lo
-    sta copy_wave+1
-    ; Validate total sample extent before touching payload.
-    sta sample_end_lo
-    lda copy_wave+2
-    sta sample_end_hi
+    sta pattern_end_lo
+    cmp score_lo
+    beq :+
+    jmp invalid
+:
+    lda pattern_end_hi
+    sec
+    sbc #>song
+    cmp score_hi
+    beq :+
+    jmp invalid
+:
+    ; 24-bit exact EOF = resident score + all sample payload bytes.
+    lda score_lo
+    sta file_total
+    lda score_hi
+    sta file_total+1
+    lda #0
+    sta file_total+2
     ldy #1
 sum_samples:
     clc
-    lda sample_end_lo
+    lda file_total
     adc inst_len_lo,y
-    sta sample_end_lo
-    lda sample_end_hi
+    sta file_total
+    lda file_total+1
     adc inst_len_hi,y
-    bcc :+
-    jmp invalid
-:
-    cmp #$b1
-    bcc :+
-    jmp invalid
-:
-    sta sample_end_hi
+    sta file_total+1
+    lda file_total+2
+    adc #0
+    sta file_total+2
     cpy song+6
     beq sum_done
     iny
     bne sum_samples
 sum_done:
-    lda sample_end_lo
-    cmp eof_size
+    ldx #2
+compare_eof:
+    lda file_total,x
+    cmp eof_size,x
     beq :+
     jmp invalid
 :
-    lda sample_end_hi
-    sec
-    sbc #>song
-    cmp eof_size+1
-    beq :+
-    jmp invalid
-:
+    dex
+    bpl compare_eof
     ldx #0
 order_check:
 order_read:
@@ -2426,65 +2488,6 @@ order_read:
     inx
     cpx song+8
     bne order_check
-    lda copy_wave+1
-    sta read_cell+1
-    lda copy_wave+2
-    sta read_cell+2
-    lda #1
-    sta upload_inst
-validate_wave:
-    ldy upload_inst
-    clc
-    lda read_cell+1
-    adc inst_len_lo,y
-    sta sample_end_lo
-    lda read_cell+2
-    adc inst_len_hi,y
-    sta sample_end_hi
-    lda inst_kind,y
-    and #4
-    bne loop_wave
-    ; All supported one-shot waves end in 8 zero terminators.
-    lda inst_len_hi,y
-    bne :+
-    lda inst_len_lo,y
-    cmp #8
-    bcs :+
-    jmp invalid
-:
-    sec
-    lda sample_end_lo
-    sbc #8
-    sta read_cell+1
-    lda sample_end_hi
-    sbc #0
-    sta read_cell+2
-    ldy #8
-check_tail:
-    jsr get_byte
-    REQUIRE_EQ 0
-    dey
-    bne check_tail
-    beq next_wave_check
-loop_wave:
-    jsr get_byte
-    cmp #0
-    bne :+
-    jmp invalid
-:
-    lda read_cell+1
-    cmp sample_end_lo
-    bne loop_wave
-    lda read_cell+2
-    cmp sample_end_hi
-    bne loop_wave
-next_wave_check:
-    lda upload_inst
-    cmp song+6
-    beq wave_validation_done
-    inc upload_inst
-    jmp validate_wave
-wave_validation_done:
     lda pattern_lo
     sta read_cell+1
     lda pattern_hi
@@ -2596,12 +2599,12 @@ bad_arp_check:
     jmp invalid
 cell_done:
     lda read_cell+1
-    cmp copy_wave+1
+    cmp pattern_end_lo
     beq check_end_high
     jmp cell_check
 check_end_high:
     lda read_cell+2
-    cmp copy_wave+2
+    cmp pattern_end_hi
     beq check_end_done
     jmp cell_check
 check_end_done:
@@ -2654,11 +2657,14 @@ eof_ref: .byte 0
 eof_size: .byte 0,0,0
 read_params: .byte 4
 read_ref: .byte 0
-    .word song
+read_addr: .word song
 request: .word 0
 transferred: .word 0
 close_params: .byte 1
 close_ref: .byte 0
+mark_params: .byte 2
+mark_ref: .byte 0
+mark_pos: .byte 0,0,0
 file_prompt: .byte "NTP PATH (RETURN = TONES.NTP ON TEST DISK):",13,0
 loaded_msg: .byte "NTP LOADED AND VALIDATED.",13,0
 mem_error: .byte "NOT ENOUGH FREE MAIN RAM.",13,0
@@ -2738,3 +2744,115 @@ inst_kind: .res 32,0
 inst_partner: .res 32,0
 last_note: .res 4,0
 pan_ctl: .byte 0
+
+; Score remains resident; all file reads target unreserved pages.
+; No MLI READ targets protected executable or ProDOS pages.
+read_exact:
+    lda #$ca
+    sta io_stage
+    jsr MLI
+    .byte $ca
+    .word read_params
+    bcs read_failed
+    lda transferred
+    cmp request
+    bne read_failed
+    lda transferred+1
+    cmp request+1
+    bne read_failed
+    clc
+    rts
+read_failed:
+    sec
+    rts
+read_chunk:
+    lda #<STAGE
+    sta read_addr
+    lda #>STAGE
+    sta read_addr+1
+    lda chunk_limit
+    sta request
+    lda #0
+    ldx chunk_limit
+    bne :+
+    lda #1
+:
+    sta request+1
+    jmp read_exact
+; Preflight: stream all sample bytes once, before any hardware changes.
+; Ideal windows contain no zero; nonideal windows end with 8 stop bytes.
+validate_sample_stream:
+    lda #1
+    sta upload_inst
+validate_stream_inst:
+    ldy upload_inst
+    lda inst_len_hi,y
+    sta pages_left
+    lda inst_len_lo,y
+    sta tail_count
+    lda inst_kind,y
+    and #4
+    sta ideal_wave
+    lda #0
+    sta zero_run
+validate_stream_chunk:
+    lda pages_left
+    beq validate_partial
+    lda #0
+    beq validate_set
+validate_partial:
+    lda tail_count
+validate_set:
+    sta chunk_limit
+    jsr read_chunk
+    bcs stream_invalid
+    ldy #0
+validate_sample_byte:
+    lda STAGE,y
+    bne nonzero_sample
+    lda ideal_wave
+    bne stream_invalid
+    lda zero_run
+    cmp #8
+    beq sample_next
+    inc zero_run
+    bne sample_next
+nonzero_sample:
+    lda #0
+    sta zero_run
+sample_next:
+    iny
+    cpy chunk_limit
+    bne validate_sample_byte
+    lda chunk_limit
+    bne validate_stream_end
+    dec pages_left
+    bne validate_stream_chunk
+    lda tail_count
+    bne validate_stream_chunk
+validate_stream_end:
+    lda ideal_wave
+    bne next_stream_inst
+    lda zero_run
+    cmp #8
+    bne stream_invalid
+next_stream_inst:
+    lda upload_inst
+    cmp song+6
+    beq stream_valid
+    inc upload_inst
+    jmp validate_stream_inst
+stream_invalid:
+    sec
+    rts
+stream_valid:
+    clc
+    rts
+score_lo: .byte 0
+score_hi: .byte 0
+file_total: .byte 0,0,0
+pattern_end_lo: .byte 0
+pattern_end_hi: .byte 0
+file_open: .byte 0
+ideal_wave: .byte 0
+zero_run: .byte 0

@@ -19,7 +19,7 @@ def main():
         page=song[18+7*i]*256
         assert m.wave[page:page+n]==song[start:start+n],(i,page,n)
         start+=n
-    if pathlib.Path(sys.argv[2]).name in ('MULTI.NTP','SINE.NTP','SIZED.NTP','PAIRED.NTP','PACKED.NTP'):
+    if pathlib.Path(sys.argv[2]).name in ('MULTI.NTP','SINE.NTP','SIZED.NTP','PAIRED.NTP','PACKED.NTP','LARGE.NTP'):
         d=run(program,song,direct=True)
         assert d.events==m.events and d.direct_reads==sum(lengths),(d.direct_reads,len(d.events),len(m.events),d.ptr,d.direct_result)
         assert d.wave==m.wave
@@ -46,6 +46,14 @@ def main():
         bad=bytearray(song);bad[len(song)-sum(lengths)+lengths[0]-1]=128
         rejected=run(program,bytes(bad))
         assert not rejected.writes and not rejected.vwrites
+    if pathlib.Path(sys.argv[2]).name=='LARGE.NTP':
+        assert len(song)>0x6000 and lengths[0]==32768
+        from test_ntp8_file import expected_mli
+        assert d.mli==expected_mli(song)
+        rejected=run(program,song,direct=True,fail='upload_short')
+        assert not any(160<=r<192 and not v&1 for r,v in rejected.events)
+        assert not rejected.opened and rejected.handler is None
+        print('Large staged file, 32 KiB physical waveform and post-consent short-read cleanup PASS')
     extra=4 if pathlib.Path(sys.argv[2]).name=='EXTENDED.NTP' else 0
     assert m.acks==int(ref.stderr.strip())+extra,(m.acks,ref.stderr)
     assert m.t1_events==m.acks+1

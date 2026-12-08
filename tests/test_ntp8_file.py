@@ -9,12 +9,13 @@ class Memory(ViaMemory):
         self.ram[0xfdda]=0x60
         self.read_path=None
         self.stale = False
+        self.mark=0;self.read_count=0
     def dispatch_mli(self):
         c=self.cpu;sp=c.sp
         ret=self.ram[0x100+((sp+1)&255)]|(self.ram[0x100+((sp+2)&255)]<<8)
         op=self.ram[ret+1];p=self.ram[ret+2]|(self.ram[ret+3]<<8)
-        if op not in (0xc8,0xd1,0xca,0xcc):
-            if op==0x40:assert self.ram[0xbf62:0xbf6e]==b'\xff'*12 and not self.opened
+        if op not in (0xc8,0xd1,0xd0,0xca,0xcc):
+            if op==0x40:assert not any(self.ram[0xbf64:0xbf6e]) and self.opened
             if op==0x65:self.quit=True
             return super().dispatch_mli()
         self.mli.append(op);c.p&=~1
@@ -22,7 +23,7 @@ class Memory(ViaMemory):
         if op==0xc8:
             assert self.ram[p]==3 and word(p+3)==0xb000 and not self.opened
             path=word(p+1);self.read_path=bytes(self.ram[path+1:path+1+self.ram[path]])
-            assert not any(self.ram[0xbf62:0xbf6e])
+            assert not any(self.ram[0xbf64:0xbf6e])
             assert not self.ram[0xbf6e]&0xf0
             if self.fail=="open":c.p|=1;c.a=0x46
             else:
@@ -33,15 +34,22 @@ class Memory(ViaMemory):
             if op==0xd1:
                 assert self.ram[p]==2
                 self.ram[p+2:p+5]=len(self.song).to_bytes(3,"little")
+            elif op==0xd0:
+                assert self.ram[p]==2
+                self.mark=int.from_bytes(self.ram[p+2:p+5],'little')
+                assert 0<=self.mark<=len(self.song)
             elif op==0xca:
-                assert self.ram[p]==4 and word(p+2)==0x5000 and word(p+4)==len(self.song)
-                assert len(self.song)<=0x6000
-                n=len(self.song)-(self.fail=="short")
-                # Real MLI rejects protected destination pages ($56).
-                if any(self.ram[0xbf58+(page>>3)] & (0x80>>(page&7)) for page in range(0x50,0x50+(n+255)//256)):
+                dest=word(p+2);n=word(p+4)
+                assert self.ram[p]==4 and 0x6000<=dest<0xb000 and dest+n<=0xb000
+                self.read_count+=1
+                n=min(n,len(self.song)-self.mark)
+                if self.fail=="short" or (self.fail=="upload_short" and 0x40 in self.mli):
+                    n=max(0,n-1)
+                if any(self.ram[0xbf58+(page>>3)] & (0x80>>(page&7)) for page in range(dest>>8,(dest+n+255)//256)):
                     c.p|=1;c.a=0x56
                 else:
-                    self.ram[0x5000:0x5000+n]=self.song[:n]
+                    self.ram[dest:dest+n]=self.song[self.mark:self.mark+n]
+                    self.mark+=n
                     self.ram[p+6:p+8]=n.to_bytes(2,"little")
             else:
                 assert self.ram[p]==1
@@ -64,10 +72,10 @@ def run(program,song,previous=None,stale=False,**kw):
     needle=bytes.fromhex("ad00c010fb2c10c0297f60")
     assert program.count(needle)==1
     key_entry=0x2000+program.index(needle)
-    for _ in range(6000000):
+    for _ in range(12000000):
         if c.pc==0xbf00:
             if not m.dispatch_mli():
-                assert not m.opened and not any(m.ram[0xbf62:0xbf6e])
+                assert not m.opened and not any(m.ram[0xbf64:0xbf6e])
                 return m
         else:
             if c.pc==key_entry and not m.keys:m.keys.append(0xc1)
@@ -83,13 +91,16 @@ def run(program,song,previous=None,stale=False,**kw):
             c.step()
         m.advance()
     raise AssertionError(("did not QUIT",hex(c.pc),hex(c.sp),c.processorCycles,m.mli,m.acks,m.t1_events,len(m.events),m.events[-12:],m.keys))
+def expected_mli(song):
+    chunks=sum((int.from_bytes(song[14+7*i:16+7*i],'little')+255)//256 for i in range(song[6]))
+    return [0xc8,0xd1]+[0xca]*(2+chunks)+[0xd0,0x40]+[0xca]*chunks+[0xcc,0x41,0x65]
 def main():
     program=pathlib.Path(sys.argv[1]).read_bytes()
     a=pathlib.Path(sys.argv[2]).read_bytes()
     b=pathlib.Path(sys.argv[3]).read_bytes()
     for song in (a,b):
         m=run(program,song)
-        assert m.mli==[0xc8,0xd1,0xca,0xcc,0x40,0x41,0x65],m.mli
+        assert m.mli==expected_mli(song),m.mli
         assert m.read_path==b"/PRODOS.2.4.3/TONES.NTP",m.read_path
         page=song[18]*256
         assert m.wave[page:page+256]==song[-256:]
@@ -100,12 +111,12 @@ def main():
     previous=None
     for i in range(5):
         previous=run(program,a if i%2==0 else b,previous=previous)
-        assert previous.mli==[0xc8,0xd1,0xca,0xcc,0x40,0x41,0x65]
+        assert previous.mli==expected_mli(a if i%2==0 else b)
         assert {x[0] for x in previous.vwrites}=={0}
         assert previous.via[0]["deadline"] is None and not previous.via[0]["ifr"]&64
         assert previous.via[0]["latch"]==0x1234 and previous.via[0]["ier"]==0x20 and previous.via[0]["acr"]==5
     recovered=run(program,a,stale=True)
-    assert recovered.mli==[0xc8,0xd1,0xca,0xcc,0x40,0x41,0x65]
+    assert recovered.mli==expected_mli(a)
     assert not recovered.via[0]["ifr"]&64 and recovered.via[1]["ifr"]&64
     declined=run(program,a,stale=True,keys=(0xb4,0x8d,0xce))
     assert not declined.vwrites and not declined.writes
