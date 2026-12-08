@@ -28,9 +28,11 @@ jobs:
       - run: python players/ntp8-6502/make_multi_fixture.py build-6502
       - run: python tests/test_ntp8_effects.py build-6502/NTP8.SYSTEM build-6502/SINE.NTP build-6502/native-trace
       - run: python tests/test_ntp8_effects.py build-6502/NTP8.SYSTEM build-6502/MULTI.NTP build-6502/native-trace
+      - run: python players/ntp8-6502/make_sized_fixture.py build-6502
+      - run: python tests/test_ntp8_effects.py build-6502/NTP8.SYSTEM build-6502/SIZED.NTP build-6502/native-trace
       - uses: actions/upload-artifact@v4
         with:
-          name: NTP8-M5E1
+          name: NTP8-M5E2
           path: |
             build-6502/NTP8.SYSTEM
             build-6502/song.ntp
@@ -41,5 +43,6 @@ jobs:
             build-6502/JOY.NTP
             build-6502/SINE.NTP
             build-6502/MULTI.NTP
+            build-6502/SIZED.NTP
             build-6502/player.map
           if-no-files-found: error

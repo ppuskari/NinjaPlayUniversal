@@ -189,12 +189,27 @@ upload_begin:
     lda #1
     sta upload_inst
 upload_page:
+    ldy upload_inst
+    lda inst_page,y
+    sta upload_dest
+    lda inst_len_hi,y
+    sta pages_left
+    lda inst_len_lo,y
+    sta tail_count
+upload_chunk:
+    lda pages_left
+    beq partial_chunk
+    lda #0
+    beq set_chunk
+partial_chunk:
+    lda tail_count
+set_chunk:
+    sta chunk_limit
     lda #$65
     sta GLU,x
     lda #0
     sta GLU+2,x
-    ldy upload_inst
-    lda inst_page,y
+    lda upload_dest
     sta GLU+3,x
     ldy #0
 copy_wave:
@@ -208,14 +223,13 @@ wave_store:
     jmp upload_failed
 upload_next_byte:
     iny
+    cpy chunk_limit
     bne copy_wave
     lda direct_verify
-    beq next_upload_page
+    beq next_upload_chunk
     lda #$45
     sta GLU,x
-    ; The final auto-increment crossed into the next page.
-    ldy upload_inst
-    lda inst_page,y
+    lda upload_dest
     sta GLU+3,x
     lda copy_wave+1
     sta verify_wave+1
@@ -243,14 +257,32 @@ verify_wave:
     jmp upload_failed
 :
     iny
+    cpy chunk_limit
     bne verify_byte
-next_upload_page:
+next_upload_chunk:
+    lda chunk_limit
+    bne advance_tail
     inc copy_wave+2
+    inc upload_dest
+    dec pages_left
+    bne upload_chunk_jump
+    lda tail_count
+    bne upload_chunk_jump
+    beq next_upload_inst
+advance_tail:
+    clc
+    adc copy_wave+1
+    sta copy_wave+1
+    bcc next_upload_inst
+    inc copy_wave+2
+next_upload_inst:
     inc upload_inst
     lda song+6
     cmp upload_inst
     bcc all_uploaded
     jmp upload_page
+upload_chunk_jump:
+    jmp upload_chunk
 all_uploaded:
     lda direct_verify
     beq no_verify_msg
@@ -455,7 +487,10 @@ restart_voice:
     clc
     adc #$c0
     tay
-    lda #0
+    ldx track
+    lda sounding,x
+    tax
+    lda inst_rts,x
     jsr doc_write
     lda osc
     clc
@@ -467,6 +502,9 @@ restart_voice:
     asl
     asl
     asl
+    ldx track
+    ldx sounding,x
+    ora inst_ctl,x
     jsr doc_write
     rts
 next_track:
@@ -889,7 +927,7 @@ pending: .byte 0
 timeout: .byte 0
 cleanup_timeout: .byte 0
 allow_stale: .byte 0
-prompt: .byte 13,"NINJAPLAY M5E1 - MB/DOC SLOT 1-7?",13,0
+prompt: .byte 13,"NINJAPLAY M5E2 - MB/DOC SLOT 1-7?",13,0
 warning: .byte "SHARED; MB IOSEL + DEVSEL SAME SLOT.",13,"STOPS ALL DOC VOICES; OVERWRITES SAMPLE RAM.",13,"RESERVES CANDIDATE T1. NO OTHER TIMER USER.",13,"Y TO PLAY:",13,0
 left_msg: .byte "LEFT T1 CANDIDATE.",13,0
 right_msg: .byte "RIGHT T1 CANDIDATE.",13,0
@@ -2051,8 +2089,8 @@ unmark_bitmap:
     sta reserved
 released:
     rts
-; Exact v0 layout: 4 tracks, one untuned ideal 256-byte loop,
-; 1..23 patterns, 1..255 orders, stereo route 0/1.
+; V0, four tracks, up to eight type 0/5 resident instruments.
+; Aligned disjoint DOC windows, exact EOF, one-shot trailing zero validation.
 ; Validate *all* order and pattern bytes before any DOC write.
 .macro REQUIRE_EQ value
     cmp #value
@@ -2105,11 +2143,22 @@ route_check:
     ldy #1             ; instrument IDs are 1-based
 validate_inst:
     lda song+13,x
+    beq one_shot
     REQUIRE_EQ 5
+    lda #0
+    beq save_ctl
+one_shot:
+    lda #2
+save_ctl:
+    sta inst_ctl,y
     lda song+14,x
-    REQUIRE_EQ 0
+    sta inst_len_lo,y
     lda song+15,x
-    REQUIRE_EQ 1
+    sta inst_len_hi,y
+    ora inst_len_lo,y
+    bne :+
+    jmp invalid
+:
     lda song+16,x
     cmp #65
     bcc :+
@@ -2122,18 +2171,59 @@ validate_inst:
     lda song+17,x
     sta inst_fine,y
     lda song+19,x
+    sta inst_rts,y
+    and #$c0
     REQUIRE_EQ 0
-    lda song+18,x
-    sta inst_page,y
+    lda inst_rts,y
+    lsr
+    lsr
+    lsr
     stx header_offset
     sty upload_inst
     tax
-    ; Compare page against earlier records; no overlapping payload.
+    lda size_pages,x
+    sta window_pages
+    sec
+    sbc #1
+    sta inst_mask,y
+    lda inst_len_hi,y
+    cmp window_pages
+    bcc short_wave
+    beq :+
+    jmp invalid
+:
+    lda inst_len_lo,y
+    REQUIRE_EQ 0
+    beq length_valid
+short_wave:
+    lda inst_ctl,y
+    bne :+
+    jmp invalid
+:
+    lda inst_len_hi,y
+    bne length_valid
+    lda inst_len_lo,y
+    cmp #8
+    bcs length_valid
+    jmp invalid
+length_valid:
+    ldx header_offset
+    lda song+18,x
+    sta inst_page,y
+    and inst_mask,y
+    REQUIRE_EQ 0
+    ; Aligned power-of-two windows overlap iff pages match outside union mask.
+    ldx upload_inst
     dey
 check_duplicate:
     beq unique_page
-    txa
-    cmp inst_page,y
+    lda inst_mask,y
+    ora inst_mask,x
+    eor #$ff
+    sta overlap_mask
+    lda inst_page,y
+    eor inst_page,x
+    and overlap_mask
     bne :+
     jmp invalid
 :
@@ -2168,17 +2258,39 @@ header_done:
     clc
     adc pattern_hi
     sta copy_wave+2
-    sta wave_check+2
     lda pattern_lo
     sta copy_wave+1
-    sta wave_check+1
+    ; Validate total sample extent before touching payload.
+    sta sample_end_lo
+    lda copy_wave+2
+    sta sample_end_hi
+    ldy #1
+sum_samples:
+    clc
+    lda sample_end_lo
+    adc inst_len_lo,y
+    sta sample_end_lo
+    lda sample_end_hi
+    adc inst_len_hi,y
+    bcc :+
+    jmp invalid
+:
+    cmp #$b1
+    bcc :+
+    jmp invalid
+:
+    sta sample_end_hi
+    cpy song+6
+    beq sum_done
+    iny
+    bne sum_samples
+sum_done:
+    lda sample_end_lo
     cmp eof_size
     beq :+
     jmp invalid
 :
-    lda copy_wave+2
-    clc
-    adc song+6
+    lda sample_end_hi
     sec
     sbc #>song
     cmp eof_size+1
@@ -2196,18 +2308,63 @@ order_read:
     inx
     cpx song+8
     bne order_check
-    ldx song+6
-    ldy #0
-wave_check:
-    lda song,y
+    lda copy_wave+1
+    sta read_cell+1
+    lda copy_wave+2
+    sta read_cell+2
+    lda #1
+    sta upload_inst
+validate_wave:
+    ldy upload_inst
+    clc
+    lda read_cell+1
+    adc inst_len_lo,y
+    sta sample_end_lo
+    lda read_cell+2
+    adc inst_len_hi,y
+    sta sample_end_hi
+    lda inst_ctl,y
+    beq loop_wave
+    ; All supported one-shot waves end in 8 zero terminators.
+    lda inst_len_hi,y
+    bne :+
+    lda inst_len_lo,y
+    cmp #8
+    bcs :+
+    jmp invalid
+:
+    sec
+    lda sample_end_lo
+    sbc #8
+    sta read_cell+1
+    lda sample_end_hi
+    sbc #0
+    sta read_cell+2
+    ldy #8
+check_tail:
+    jsr get_byte
+    REQUIRE_EQ 0
+    dey
+    bne check_tail
+    beq next_wave_check
+loop_wave:
+    jsr get_byte
     bne :+
     jmp invalid
 :
-    iny
-    bne wave_check
-    inc wave_check+2
-    dex
-    bne wave_check
+    lda read_cell+1
+    cmp sample_end_lo
+    bne loop_wave
+    lda read_cell+2
+    cmp sample_end_hi
+    bne loop_wave
+next_wave_check:
+    lda upload_inst
+    cmp song+6
+    beq wave_validation_done
+    inc upload_inst
+    jmp validate_wave
+wave_validation_done:
     lda pattern_lo
     sta read_cell+1
     lda pattern_hi
@@ -2413,3 +2570,18 @@ transport_wait: .byte 0
 verified_msg: .byte "DOC SAMPLE READBACK PASS.",13,0
 legacy_msg: .byte "LEGACY DOC: NO PHYSICAL VERIFY.",13,0
 upload_error_msg: .byte "DOC SAMPLE UPLOAD/VERIFY FAILED.",13,0
+
+inst_len_lo: .res 9,0
+inst_len_hi: .res 9,0
+inst_rts: .res 9,0
+inst_ctl: .res 9,0
+inst_mask: .res 9,0
+size_pages: .byte 1,2,4,8,16,32,64,128
+window_pages: .byte 0
+overlap_mask: .byte 0
+sample_end_lo: .byte 0
+sample_end_hi: .byte 0
+upload_dest: .byte 0
+pages_left: .byte 0
+tail_count: .byte 0
+chunk_limit: .byte 0

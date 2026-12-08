@@ -13,13 +13,15 @@ def main():
         a=[(r,v) for r,v in m.events if r<224 and r%32==osc]
         b=[(r,v) for r,v in c if r<224 and r%32==osc]
         assert a==b,(osc,len(a),len(b),next(((i,x,y) for i,(x,y) in enumerate(zip(a,b)) if x!=y),None))
-    for i in range(song[6]):
+    lengths=[int.from_bytes(song[14+7*i:16+7*i],'little') for i in range(song[6])]
+    start=len(song)-sum(lengths)
+    for i,n in enumerate(lengths):
         page=song[18+7*i]*256
-        start=len(song)-256*song[6]+256*i
-        assert m.wave[page:page+256]==song[start:start+256]
-    if pathlib.Path(sys.argv[2]).name in ('MULTI.NTP','SINE.NTP'):
+        assert m.wave[page:page+n]==song[start:start+n],(i,page,n)
+        start+=n
+    if pathlib.Path(sys.argv[2]).name in ('MULTI.NTP','SINE.NTP','SIZED.NTP'):
         d=run(program,song,direct=True)
-        assert d.events==m.events and d.direct_reads==256*song[6],(d.direct_reads,len(d.events),len(m.events),d.ptr,d.direct_result)
+        assert d.events==m.events and d.direct_reads==sum(lengths),(d.direct_reads,len(d.events),len(m.events),d.ptr,d.direct_result)
         assert d.wave==m.wave
         failed=run(program,song,direct=True,bad_readback=True)
         assert failed.direct_reads==1 and not any(160<=r<192 and not v&1 for r,v in failed.events)
