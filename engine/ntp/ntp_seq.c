@@ -15,7 +15,7 @@ static int valid(const ntp_song *s,unsigned *page){
     }
     for(i=0;i<s->pattern_count;i++) for(j=0;j<64;j++) for(k=0;k<s->track_count;k++){
         ntp_cell c;if(ntp_get_cell(s,i,j,k,&c)!=NTP_OK||c.note>72||c.instrument>s->instrument_count) return -1;
-        if(!(c.effect<=2||c.effect==10||c.effect==12||c.effect==15)) return -1;
+        if(!(c.effect<=7||c.effect==10||c.effect==12||c.effect==15)) return -1;
         if(c.effect==0 && c.parameter && c.note &&
            c.note+((c.parameter>>4)>(c.parameter&15)?(c.parameter>>4):(c.parameter&15))>72) return -1;
     }
@@ -38,11 +38,12 @@ static int track_freq(ntp_seq *p,uint64_t t,unsigned i,unsigned period) {
     for(j=0;j<tr->oscillator_count;j++) if(frequency(p,t,tr->oscillator+j,freq(period))) return -1;
     return 0;
 }
-static int track_volume(ntp_seq *p,uint64_t t,unsigned i) {
+static int track_gain(ntp_seq *p,uint64_t t,unsigned i,unsigned volume) {
     const ntp_track *tr=&p->song->tracks[i]; unsigned j;
-    for(j=0;j<tr->oscillator_count;j++) if(w(p,t,64+tr->oscillator+j,p->track[i].volume*p->play_volume/64)) return -1;
+    for(j=0;j<tr->oscillator_count;j++) if(w(p,t,64+tr->oscillator+j,volume*p->play_volume/64)) return -1;
     return 0;
 }
+static int track_volume(ntp_seq *p,uint64_t t,unsigned i) {return track_gain(p,t,i,p->track[i].volume);}
 static int halt_track(ntp_seq *p,uint64_t t,unsigned i) {
     const ntp_track *tr=&p->song->tracks[i]; unsigned j;
     for(j=0;j<tr->oscillator_count;j++) if(w(p,t,160+tr->oscillator+j,3)) return -1;
@@ -59,6 +60,36 @@ static int note_on(ntp_seq *p,uint64_t t,unsigned i,unsigned note) {
        w(p,t,160+osc,tr->channel*16u|(a->type==5?0:2))) return -1;
     return 0;
 }
+/* 64-phase sine, rounded to integral depth units, using a Q15 quarter wave. */
+static int modulation(unsigned depth,unsigned phase) {
+    static const uint16_t quarter[17]={0,3212,6393,9512,12540,15447,18205,20788,23170,25330,27246,28899,30274,31357,32138,32610,32768};
+    unsigned j=phase&31u; int delta;
+    if(j>16u)j=32u-j;
+    delta=(int)(((uint32_t)quarter[j]*depth+16384u)/32768u);
+    return phase&32u?-delta:delta;
+}
+static unsigned clamp_period(int x){return (unsigned)(x<27?27:x>1814?1814:x);}
+static unsigned clamp_volume(int x){return (unsigned)(x<0?0:x>64?64:x);}
+static void volume_delta(ntp_seq_track *v) {
+    int x=(int)v->volume+(v->parameter>>4?(int)(v->parameter>>4):-(int)(v->parameter&15));
+    v->volume=(uint8_t)clamp_volume(x);
+}
+static int portamento(ntp_seq_track *v) {
+    int x;
+    if(!v->period||!v->target_period||v->period==v->target_period) return 0;
+    if(v->period>v->target_period){x=(int)v->period-v->slide_speed;if(x<v->target_period)x=v->target_period;}
+    else {x=(int)v->period+v->slide_speed;if(x>v->target_period)x=v->target_period;}
+    v->period=(uint16_t)x;return 1;
+}
+static unsigned vibrato(ntp_seq_track *v) {
+    unsigned period=clamp_period((int)v->period-modulation(v->vibrato_depth,v->vibrato_phase));
+    v->vibrato_phase=(uint8_t)((v->vibrato_phase+v->vibrato_rate)&63u);
+    return period;
+}
+static void setup_modulation(ntp_seq_track *v,unsigned e,unsigned param) {
+    if(e==4){if(param>>4)v->vibrato_rate=(uint8_t)(param>>4);if(param&15)v->vibrato_depth=(uint8_t)(param&15);v->vibrato_phase=0;}
+    if(e==7){if(param>>4)v->tremolo_rate=(uint8_t)(param>>4);if(param&15)v->tremolo_depth=(uint8_t)(param&15);v->tremolo_phase=0;}
+}
 static int effect_tick(ntp_seq *p,uint64_t t,unsigned i) {
     ntp_seq_track *v=&p->track[i]; unsigned n; int x;
     switch(v->effect){
@@ -71,12 +102,30 @@ static int effect_tick(ntp_seq *p,uint64_t t,unsigned i) {
     case 1: case 2:
         if(!v->period) return 0;
         x=(int)v->period+(v->effect==1?-(int)v->parameter:(int)v->parameter);
-        v->period=(uint16_t)(x<27?27:x>1814?1814:x);
+        v->period=(uint16_t)clamp_period(x);
         if(track_freq(p,t,i,v->period)) return -1;
         break;
+    case 3:
+        if(portamento(v)&&track_freq(p,t,i,v->period))return -1;
+        break;
+    case 4:
+        if(v->period&&track_freq(p,t,i,vibrato(v)))return -1;
+        break;
+    case 5:
+        x=portamento(v);volume_delta(v);
+        if(track_volume(p,t,i)||(x&&track_freq(p,t,i,v->period)))return -1;
+        break;
+    case 6:
+        n=v->period?vibrato(v):0;volume_delta(v);
+        if(track_volume(p,t,i)||(n&&track_freq(p,t,i,n)))return -1;
+        break;
+    case 7:
+        n=clamp_volume((int)v->volume+modulation(v->tremolo_depth,v->tremolo_phase));
+        v->tremolo_phase=(uint8_t)((v->tremolo_phase+v->tremolo_rate)&63u);
+        if(track_gain(p,t,i,n))return -1;
+        break;
     case 10:
-        x=(int)v->volume+(v->parameter>>4?(int)(v->parameter>>4):-(int)(v->parameter&15));
-        v->volume=(uint8_t)(x<0?0:x>64?64:x);
+        volume_delta(v);
         if(track_volume(p,t,i)) return -1;
         break;
     default: break;
@@ -96,7 +145,7 @@ int ntp_seq_irq(ntp_seq *p,uint64_t t){
             ntp_seq_track *v=&p->track[i];
             if(ntp_get_cell(s,s->order.data[p->order],p->row,i,&cells[i])!=NTP_OK)return -1;
             if(cells[i].effect==0&&cells[i].parameter&&!cells[i].note) cells[i].note=v->arp_base;
-            if(cells[i].note&&(cells[i].instrument||v->instrument)&&halt_track(p,t,i))return -1;
+            if(cells[i].effect!=3&&cells[i].note&&(cells[i].instrument||v->instrument)&&halt_track(p,t,i))return -1;
         }
         for(i=0;i<s->track_count;i++){
             ntp_cell c=cells[i];ntp_seq_track *v=&p->track[i];
@@ -105,7 +154,11 @@ int ntp_seq_irq(ntp_seq *p,uint64_t t){
             if(c.instrument){v->instrument=c.instrument;v->volume=s->instruments[c.instrument-1].volume;}
             if(c.effect==12)v->volume=c.parameter>64?64:c.parameter;
             if((c.instrument||c.effect==12)&&track_volume(p,t,i))return -1;
-            if(note_on(p,t,i,c.note))return -1;
+            if(c.effect==1||c.effect==2||(c.effect==3&&c.parameter))v->slide_speed=c.parameter;
+            setup_modulation(v,c.effect,c.parameter);
+            if(c.effect==3){
+                if(c.note&&v->instrument)v->target_period=ntp_periods[s->instruments[v->instrument-1].finetune_raw&15][c.note-1];
+            } else if(note_on(p,t,i,c.note))return -1;
             if(c.effect==15){if(!c.parameter)stop=1;else if(c.parameter<32)speed=c.parameter;else tempo=c.parameter;}
         }
         if(tempo){unsigned f;

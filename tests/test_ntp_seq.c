@@ -18,7 +18,7 @@ int main(void){unsigned i; uint8_t v;
     C(tick()==0&&tick()==0&&tick()==0&&seq.rows==4&&!seq.playing&&seq.ticks==10);
     C(doc_scan_read(&doc,NPU_REG,191,&v)==0&&(v&1));for(i=0;i<32;i++)C(doc.voice[i].control&1);
     /* Unsupported effect rejected before writing to backend. */
-    data[20]=3;C(ntp_load(&song,data,sizeof(data))==NTP_OK);C(doc_scan_init(&doc,48000)==0);C(npu_bus_init(&bus,&doc,doc_scan_read,doc_scan_write,NULL)==0);C(ntp_seq_start(&seq,&song,&bus,180,0)==-1&&doc.enabled==1);
+    data[20]=8;C(ntp_load(&song,data,sizeof(data))==NTP_OK);C(doc_scan_init(&doc,48000)==0);C(npu_bus_init(&bus,&doc,doc_scan_read,doc_scan_write,NULL)==0);C(ntp_seq_start(&seq,&song,&bus,180,0)==-1&&doc.enabled==1);
     /* Tempo 150 -> timer register 299. */
     data[20]=15;data[21]=150;C(ntp_load(&song,data,sizeof(data))==NTP_OK);C(ntp_seq_start(&seq,&song,&bus,180,0)==0);C(tick()==0&&doc.voice[31].frequency==299);
     /* Original NTP trace: tuning +5, arpeggio C-Eb-G, pitch up/down,
@@ -38,5 +38,35 @@ int main(void){unsigned i; uint8_t v;
     C(seq.track[0].period==256);C(tick()==0&&seq.track[0].period==256);C(tick()==0&&seq.track[0].period==260);
     for(i=0;i<4;i++)C(tick()==0);
     C(seq.track[0].period==276);C(tick()==0&&doc.voice[0].volume==135);C(tick()==0&&doc.voice[0].volume==126);
+    /* 3xx target is not a retrigger; 300 remembers speed, 5xx continues
+       the target with volume slide. 4xy/7xy keep zero-nibble parameters. */
+    memset(data+18,0,256);data[14]=0;
+    data[18]=25;data[19]=1;
+    data[22]=37;data[24]=3;data[25]=16;
+    data[28]=3;
+    data[32]=5;data[33]=2;
+    data[36]=4;data[37]=0x8f;
+    data[40]=4;
+    data[44]=7;data[45]=0x9f;
+    data[48]=7;
+    C(ntp_load(&song,data,sizeof(data))==NTP_OK);C(doc_scan_init(&doc,48000)==0);C(npu_bus_init(&bus,&doc,doc_scan_read,doc_scan_write,NULL)==0);
+    C(ntp_seq_start(&seq,&song,&bus,180,0)==0);C(tick()==0&&seq.track[0].period==428);
+    for(i=0;i<5;i++)C(tick()==0);
+    C(tick()==0&&seq.track[0].target_period==214&&seq.track[0].period==428&&seq.track[0].slide_speed==16);
+    for(i=0;i<5;i++)C(tick()==0);
+    C(seq.track[0].period==348);C(tick()==0&&seq.track[0].slide_speed==16);
+    for(i=0;i<5;i++)C(tick()==0);
+    C(seq.track[0].period==268);C(tick()==0&&tick()==0&&seq.track[0].period==252&&seq.track[0].volume==46);
+    for(i=0;i<4;i++)C(tick()==0);
+    C(seq.track[0].period==214&&seq.track[0].volume==38);
+    C(tick()==0&&seq.track[0].vibrato_depth==15&&seq.track[0].vibrato_rate==8&&seq.track[0].vibrato_phase==0);
+    C(tick()==0&&doc.voice[0].frequency==322);C(tick()==0&&doc.voice[0].frequency==340);
+    for(i=0;i<3;i++)C(tick()==0);
+    C(tick()==0&&seq.track[0].vibrato_depth==15&&seq.track[0].vibrato_rate==8&&seq.track[0].vibrato_phase==0);
+    for(i=0;i<5;i++)C(tick()==0);
+    C(tick()==0&&seq.track[0].tremolo_depth==15&&seq.track[0].tremolo_rate==9);
+    C(tick()==0&&doc.voice[0].volume==106);C(tick()==0&&doc.voice[0].volume==140);
+    for(i=0;i<3;i++)C(tick()==0);
+    C(tick()==0&&seq.track[0].tremolo_depth==15&&seq.track[0].tremolo_rate==9&&seq.track[0].tremolo_phase==0);
     return EXIT_SUCCESS;
 }
