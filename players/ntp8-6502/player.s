@@ -2111,7 +2111,9 @@ path_ready:
     adc score_hi
     sta score_hi
     cmp #$4f
-    bcs score_invalid
+    bcc :+
+    jmp score_invalid
+:
     sec
     lda score_lo
     sbc #9
