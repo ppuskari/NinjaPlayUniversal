@@ -4,3 +4,6 @@ Parent 8506160 M5B, user verified four tones on physical hardware in Shared mode
 
 Build: python players/ntp8-6502/build.py --out build-6502 ; python players/ntp8-6502/make_order_fixture.py build-6502/ORDER.NTP ; python tests/test_ntp8_file.py build-6502/NTP8.SYSTEM build-6502/song.ntp build-6502/ORDER.NTP
 The first fixture is the original M5A/B four tones, second exercises two order entries (1,0) with a different sample and DOC page. Test harness models MLI and VIA; physical ProDOS hardware validation pending.
+
+## M5C2 — repeated playback timer cleanup
+Physical report: after TONES and ORDER, both T1 candidates rejected. The actual VIA RTL keeps timer_a_may_interrupt armed until next reload even after ACR bit 6 cleared and IER bit 6 disabled. M5C1 restored latch and acknowledged too early. M5C2 masks T1, restores ACR (candidate requires bits 6/7 clear), starts a short $0020 one-shot, waits bounded for IFR6, restores original latch, acknowledges T1. No changes to other IRQ enables or T2. If no clean candidate, masked IFR6 with ACR6/7 clear may be reclaimed only after explicit warning and consent. Cannot identify other polling owners; stop other music before use. Test retains timer state across five launches, ages pending deadlines and tests stale recovery. Hardware validation pending. No FPGA/MCU changes.

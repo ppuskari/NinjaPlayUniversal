@@ -90,6 +90,19 @@ ready:
     sta via_flag+2
     sta via_ack+2
     sta via_ier+2
+    lda #0
+    sta allow_stale
+    ldx #0
+    jsr probe_timer
+    bcc choose_timer
+    ldx #$80
+    jsr probe_timer
+    bcc choose_timer
+    ; Both clean candidates unavailable. A masked T1 flag with ACR
+    ; bits 6/7 clear may be a stale one-shot or a polling user's flag.
+    ; Never reclaim a running/free-run or interrupt-enabled timer.
+    lda #1
+    sta allow_stale
     ldx #0
     jsr probe_timer
     bcc choose_timer
@@ -106,6 +119,10 @@ choose_timer:
 right_timer:
     PRINT right_msg
 consent:
+    lda allow_stale
+    beq :+
+    PRINT stale_msg
+:
     PRINT warning
 confirm:
     lda KBD
@@ -339,6 +356,10 @@ stop:
 reset_required:
     jmp reset_required
 stopped:
+    lda cleanup_timeout
+    beq :+
+    PRINT cleanup_msg
+:
     lda timeout
     beq :+
     PRINT timeout_msg
@@ -412,7 +433,10 @@ probe_timer:
     tax
     jsr via_read
     and #$40
-    bne occupied
+    beq :+
+    lda allow_stale
+    beq occupied
+:
     ldx probe_side
     txa
     ora #$0b
@@ -472,6 +496,7 @@ arm_timer:
     lda #0
     sta pending
     sta timeout
+    sta cleanup_timeout
     lda #1
     sta armed
     ldx via_side
@@ -555,6 +580,32 @@ disarm_timer:
     tax
     lda saved_acr
     jsr via_write
+    ; Force a short ONE-SHOT with IRQ masked. Wait until its event
+    ; has fired (the RTL then clears timer_a_may_interrupt on reload).
+    ; Restoring the latch alone leaves the old countdown armed.
+    ldx via_side
+    txa
+    ora #$04
+    tax
+    lda #$20
+    jsr via_write
+    inx
+    lda #0
+    jsr via_write
+    ldx via_side
+    txa
+    ora #$0d
+    tax
+    ldy #$ff
+cleanup_wait:
+    jsr via_read
+    and #$40
+    bne cleanup_expired
+    dey
+    bne cleanup_wait
+    lda #1
+    sta cleanup_timeout
+cleanup_expired:
     ldx via_side
     txa
     ora #$06
@@ -593,11 +644,15 @@ allocated: .byte 0
 armed: .byte 0
 pending: .byte 0
 timeout: .byte 0
-prompt: .byte 13,"NINJAPLAY M5C1 - MB/DOC SLOT 1-7?",13,0
+cleanup_timeout: .byte 0
+allow_stale: .byte 0
+prompt: .byte 13,"NINJAPLAY M5C2 - MB/DOC SLOT 1-7?",13,0
 warning: .byte "SHARED; MB IOSEL + DEVSEL SAME SLOT.",13,"STOPS ALL DOC VOICES; OVERWRITES SAMPLE RAM.",13,"RESERVES CANDIDATE T1. NO OTHER TIMER USER.",13,"Y TO PLAY:",13,0
 left_msg: .byte "LEFT T1 CANDIDATE.",13,0
 right_msg: .byte "RIGHT T1 CANDIDATE.",13,0
 busy_msg: .byte "NO IDLE-LOOKING T1. CHECK MB IOSEL.",13,0
+stale_msg: .byte "MASKED T1 FLAG. MAY BE STALE OR POLLED.",13,"CONFIRM ONLY IF NO OTHER TIMER USER.",13,0
+cleanup_msg: .byte "T1 CLEANUP TIMEOUT; IRQ DISABLED.",13,0
 alloc_msg: .byte "PRODOS IRQ ALLOCATION FAILED.",13,0
 timeout_msg: .byte "VIA IRQ TIMEOUT. CHECK SHARED/IOSEL.",13,0
 dealloc_failed_msg: .byte "IRQ DEALLOCATION FAILED. RESET REQUIRED.",13,0

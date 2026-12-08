@@ -8,6 +8,7 @@ class Memory(ViaMemory):
         self.song=song;self.fail=fail;self.opened=False;self.quit=False
         self.ram[0xfdda]=0x60
         self.read_path=None
+        self.stale = False
     def dispatch_mli(self):
         c=self.cpu;sp=c.sp
         ret=self.ram[0x100+((sp+1)&255)]|(self.ram[0x100+((sp+2)&255)]<<8)
@@ -47,8 +48,18 @@ class Memory(ViaMemory):
                 self.opened=False
                 self.ram[0xbf6e]&=0x0f
         c.sp=(sp+2)&255;c.pc=(ret+4)&65535;return True
-def run(program,song,**kw):
+def run(program,song,previous=None,stale=False,**kw):
     m=Memory(program,song,**kw);c=MPU(memory=m,pc=0x2000);m.cpu=c
+    if previous is not None:
+        import copy
+        m.via=copy.deepcopy(previous.via)
+        # Age any remaining timer after QUIT, including masked one-shots.
+        for v in m.via:
+            if v['deadline'] is not None:
+                v['deadline']=1
+        m.advance()
+    if stale:
+        for v in m.via:v['ifr']|=64
     # locate key routine: LDA C000 / BPL -5 / BIT C010 / AND #7F / RTS
     needle=bytes.fromhex("ad00c010fb2c10c0297f60")
     assert program.count(needle)==1
@@ -75,7 +86,24 @@ def main():
         assert m.wave[page:page+256]==song[-256:]
         starts=[(r,x) for r,x in m.events if 0xa0<=r<0xc0 and not x&1]
         assert starts==([(0xa0,16),(0xa2,0),(0xa4,0),(0xa6,16)] if song==a else [(0xa0,16),(0xa6,16)]),starts
-        assert m.acks==(109 if song==a else 69),m.acks
+        assert m.acks==(110 if song==a else 70),m.acks
+    previous=None
+    for i in range(5):
+        previous=run(program,a if i%2==0 else b,previous=previous)
+        assert previous.mli==[0xc8,0xd1,0xca,0xcc,0x40,0x41,0x65]
+        assert {x[0] for x in previous.vwrites}=={0}
+        assert previous.via[0]["deadline"] is None and not previous.via[0]["ifr"]&64
+        assert previous.via[0]["latch"]==0x1234 and previous.via[0]["ier"]==0x20 and previous.via[0]["acr"]==5
+    recovered=run(program,a,stale=True)
+    assert recovered.mli==[0xc8,0xd1,0xca,0xcc,0x40,0x41,0x65]
+    assert not recovered.via[0]["ifr"]&64 and recovered.via[1]["ifr"]&64
+    declined=run(program,a,stale=True,keys=(0xb4,0x8d,0xce))
+    assert not declined.vwrites and not declined.writes
+    busy=run(program,a,left_busy=True,right_busy=True,stale=True,keys=(0xb4,0x8d))
+    assert not busy.vwrites and not busy.writes
+    right=run(program,a,left_busy=True)
+    assert {x[0] for x in right.vwrites}=={1} and right.via[1]["deadline"] is None
+    print("M5C2: five launches on retained VIA state, masked stale recovery, decline, busy rejection, right fallback PASS")
     typed=run(program,b,keys=tuple([0xb4]+[ord(c)|128 for c in "ALT.NTP"]+[0x8d,0xd9]))
     assert typed.read_path==b"ALT.NTP"
     for bad,kw in [(a[:-1],{}),(a+b"\0",{}),(b"\0"+a[1:],{}),(a[:20]+b"\x01"+a[21:],{}),(a[:21]+b"\xff"+a[22:],{}),(a,{"fail":"short"}),(a,{"fail":"open"}),(b"x"*0x7001,{})]:
