@@ -991,7 +991,7 @@ pending: .byte 0
 timeout: .byte 0
 cleanup_timeout: .byte 0
 allow_stale: .byte 0
-prompt: .byte 13,"NINJAPLAY M5E3 - MB/DOC SLOT 1-7?",13,0
+prompt: .byte 13,"NINJAPLAY M5E4 - MB/DOC SLOT 1-7?",13,0
 warning: .byte "SHARED; MB IOSEL + DEVSEL SAME SLOT.",13,"STOPS ALL DOC VOICES; OVERWRITES SAMPLE RAM.",13,"RESERVES CANDIDATE T1. NO OTHER TIMER USER.",13,"Y TO PLAY:",13,0
 left_msg: .byte "LEFT T1 CANDIDATE.",13,0
 right_msg: .byte "RIGHT T1 CANDIDATE.",13,0
@@ -2202,7 +2202,7 @@ route_check:
     bne :+
     jmp invalid
 :
-    cmp #9
+    cmp #32
     bcc :+
     jmp invalid
 :
@@ -2318,21 +2318,33 @@ length_valid:
     sta inst_page,y
     and inst_mask,y
     REQUIRE_EQ 0
-    ; Aligned power-of-two windows overlap iff pages match outside union mask.
+    ; Native converter can pack another sample into an unused tail of
+    ; a nonideal address window. Compare occupied PAYLOAD pages instead.
+    ; The eight trailing zero markers are validated before any upload.
+    lda inst_len_hi,y
+    ldx inst_len_lo,y
+    bne payload_partial
+    sec
+    sbc #1
+payload_partial:
+    clc
+    adc inst_page,y
+    bcc :+
+    jmp invalid
+:
+    sta inst_mask,y     ; inclusive last occupied page (alignment checked)
     ldx upload_inst
     dey
 check_duplicate:
     beq unique_page
     lda inst_mask,y
-    ora inst_mask,x
-    eor #$ff
-    sta overlap_mask
-    lda inst_page,y
-    eor inst_page,x
-    and overlap_mask
-    bne :+
+    cmp inst_page,x
+    bcc next_overlap
+    lda inst_mask,x
+    cmp inst_page,y
+    bcc next_overlap
     jmp invalid
-:
+next_overlap:
     dey
     jmp check_duplicate
 unique_page:
@@ -2674,9 +2686,9 @@ transport_fail:
 transport_ok:
     clc
     rts
-inst_page: .res 9,0
-inst_vol: .res 9,0
-inst_fine: .res 9,0
+inst_page: .res 32,0
+inst_vol: .res 32,0
+inst_fine: .res 32,0
 header_offset: .byte 0
 upload_inst: .byte 0
 direct_verify: .byte 0
@@ -2685,14 +2697,13 @@ verified_msg: .byte "DOC SAMPLE READBACK PASS.",13,0
 legacy_msg: .byte "LEGACY DOC: NO PHYSICAL VERIFY.",13,0
 upload_error_msg: .byte "DOC SAMPLE UPLOAD/VERIFY FAILED.",13,0
 
-inst_len_lo: .res 9,0
-inst_len_hi: .res 9,0
-inst_rts: .res 9,0
-inst_ctl: .res 9,0
-inst_mask: .res 9,0
+inst_len_lo: .res 32,0
+inst_len_hi: .res 32,0
+inst_rts: .res 32,0
+inst_ctl: .res 32,0
+inst_mask: .res 32,0
 size_pages: .byte 1,2,4,8,16,32,64,128
 window_pages: .byte 0
-overlap_mask: .byte 0
 sample_end_lo: .byte 0
 sample_end_hi: .byte 0
 upload_dest: .byte 0
@@ -2723,7 +2734,7 @@ partner_index:
     lda inst_partner,x
     tax
     rts
-inst_kind: .res 9,0
-inst_partner: .res 9,0
+inst_kind: .res 32,0
+inst_partner: .res 32,0
 last_note: .res 4,0
 pan_ctl: .byte 0
