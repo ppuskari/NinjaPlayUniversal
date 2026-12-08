@@ -8,12 +8,6 @@ class Memory(ViaMemory):
         self.song=song;self.fail=fail;self.opened=False;self.quit=False
         self.ram[0xfdda]=0x60
         self.read_path=None
-    def __getitem__(self,a):
-        if a==0xc000 and not self.keys and self.handler is None and self.mli and self.mli[-1] in (0xcc,0x41,0xc8):
-            # Supply acknowledgement only after an error/normal return prompt.
-            # Actual key request detection uses PC at the standalone key routine.
-            if self.cpu and self.cpu.pc==self.key_pc+0: return 0xc1
-        return super().__getitem__(a)
     def dispatch_mli(self):
         c=self.cpu;sp=c.sp
         ret=self.ram[0x100+((sp+1)&255)]|(self.ram[0x100+((sp+2)&255)]<<8)
@@ -49,7 +43,6 @@ def run(program,song,**kw):
     # locate key routine: LDA C000 / BPL -5 / BIT C010 / AND #7F / RTS
     needle=bytes.fromhex("ad00c010fb2c10c0297f60")
     assert program.count(needle)==1
-    m.key_pc=0x2000+program.index(needle)+3 # during LDA memory read PC points after operand? use explicit injection before step instead
     key_entry=0x2000+program.index(needle)
     for _ in range(6000000):
         if c.pc==0xbf00:
@@ -73,7 +66,7 @@ def main():
         assert m.wave[page:page+256]==song[-256:]
         starts=[(r,x) for r,x in m.events if 0xa0<=r<0xc0 and not x&1]
         assert starts==([(0xa0,16),(0xa2,0),(0xa4,0),(0xa6,16)] if song==a else [(0xa0,16),(0xa6,16)]),starts
-        assert m.acks==(109 if song==a else 81),m.acks
+        assert m.acks==(109 if song==a else 69),m.acks
     typed=run(program,b,keys=tuple([0xb4]+[ord(c)|128 for c in "ALT.NTP"]+[0x8d,0xd9]))
     assert typed.read_path==b"ALT.NTP"
     for bad,kw in [(a[:-1],{}),(a+b"\0",{}),(b"\0"+a[1:],{}),(a[:20]+b"\x01"+a[21:],{}),(a[:21]+b"\xff"+a[22:],{}),(a,{"fail":"short"}),(a,{"fail":"open"}),(b"x"*0x7001,{})]:

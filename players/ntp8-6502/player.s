@@ -985,7 +985,7 @@ order_index: .byte 0
 reserved: .byte 0
 last_error: .byte 0
 path: .res 65,0
-default_path: .byte 22,"/PRODOS.2.4.3/TONES.NTP"
+default_path: .byte 23,"/PRODOS.2.4.3/TONES.NTP"
 open_params: .byte 3
     .word path,IOBUF
 file_ref: .byte 0
