@@ -2052,15 +2052,25 @@ path_ready:
     jmp close_format
 :
     lda song+6
-    beq score_invalid
+    bne :+
+    jmp score_invalid
+:
     cmp #32
-    bcs score_invalid
+    bcc :+
+    jmp score_invalid
+:
     lda song+7
-    beq score_invalid
+    bne :+
+    jmp score_invalid
+:
     cmp #20
-    bcs score_invalid
+    bcc :+
+    jmp score_invalid
+:
     lda song+8
-    beq score_invalid
+    bne :+
+    jmp score_invalid
+:
     ; Header + orders + pattern bytes; 31 records fit in one header page.
     lda song+6
     asl
