@@ -9,7 +9,7 @@ static int wr(void *c,npu_space s,uint16_t a,uint8_t v){
     (void)c;if(s==NPU_REG)printf("%u %u\n",(unsigned)a,(unsigned)v);return 0;
 }
 int main(int argc,char **argv){
-    static unsigned char image[65536];static ntp_song song;static ntp_seq seq;static npu_bus bus;
+    static unsigned char image[1048576];static ntp_song song;static ntp_seq seq;static npu_bus bus;
     FILE *f;size_t n;unsigned i;
     if(argc!=2||!(f=fopen(argv[1],"rb")))return 1;
     n=fread(image,1,sizeof image,f);fclose(f);

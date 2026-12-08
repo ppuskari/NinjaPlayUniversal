@@ -10,6 +10,8 @@ MLI = $BF00
 GLU = $C080
 song = $6000
 STAGE = $AF00
+PATSTAGE = $AC00
+PATCACHE = $6400
 IOBUF = $B000
 .macro PRINT msg
     .local loop, done
@@ -280,10 +282,13 @@ next_upload_inst:
 upload_chunk_jump:
     jmp upload_chunk
 all_uploaded:
+    lda cache_mode
+    bne keep_open
     jsr close_file
     bcc :+
     jmp upload_failed
 :
+keep_open:
     jsr reserve_memory
     lda needs_retarget
     beq assist_ready
@@ -343,6 +348,9 @@ clear_tracks:
     sta loop_active
     sta pattern_delay
     jsr select_pattern
+    bcc :+
+    jmp cache_failed
+:
     PRINT playing_msg
     jsr arm_timer
     ; Wait for first hardware tick before row zero, like native NTP.
@@ -682,7 +690,13 @@ seek_order:
     jmp stop
 seek_valid:
     jsr select_pattern
+    bcc :+
+    jmp cache_failed
+:
     jmp next_row
+cache_failed:
+    PRINT cache_error_msg
+    jmp stop
 upload_failed:
     PRINT upload_error_msg
 stop:
@@ -1014,7 +1028,7 @@ pending: .byte 0
 timeout: .byte 0
 cleanup_timeout: .byte 0
 allow_stale: .byte 0
-prompt: .byte 13,"NINJAPLAY M6A - MB/DOC SLOT 1-7?",13,0
+prompt: .byte 13,"NINJAPLAY M6B - MB/DOC SLOT 1-7?",13,0
 warning: .byte "SHARED; MB IOSEL + DEVSEL SAME SLOT.",13,"STOPS ALL DOC VOICES; OVERWRITES SAMPLE RAM.",13,"RESERVES CANDIDATE T1. NO OTHER TIMER USER.",13,"Y TO PLAY:",13,0
 left_msg: .byte "LEFT T1 CANDIDATE.",13,0
 right_msg: .byte "RIGHT T1 CANDIDATE.",13,0
@@ -2041,11 +2055,13 @@ path_ready:
     jmp disk_error
 :
     lda #0
+    sta cache_shift_hi
     sta file_pos
     sta file_pos+1
     sta file_pos+2
     sta source_version
     sta stream_required
+    sta cache_mode
     lda #1
     sta file_open
     ldx #3
@@ -2068,11 +2084,7 @@ init_pairs:
 :
     ; Read the fixed header, then only instrument/order/pattern data.
     ; File can exceed main memory; sample payload is staged separately.
-    lda eof_size+2
-    cmp #2
-    bcc :+
-    jmp close_format
-:
+    ; 24-bit EOF checked against exact score and resident sample extents.
     lda #<song
     sta read_addr
     lda #>song
@@ -2099,7 +2111,8 @@ init_pairs:
 :
     cmp #20
     bcc :+
-    jmp score_invalid
+    lda #1
+    sta cache_mode
 :
     lda song+8
     bne :+
@@ -2121,12 +2134,16 @@ init_pairs:
     lda #0
     adc #0
     sta score_hi
+    lda cache_mode
+    bne header_size_ready
     lda song+7
     asl
     asl
     clc
     adc score_hi
     sta score_hi
+header_size_ready:
+    lda score_hi
     cmp #$4f
     bcc :+
     jmp score_invalid
@@ -2181,6 +2198,28 @@ read_score_body:
     sta mark_pos+1
     lda file_pos+2
     sta mark_pos+2
+    lda cache_mode
+    beq mark_ready
+    ; mark_pos becomes original sample offset, not normalized header size.
+    ldx #2
+save_pattern_base:
+    lda mark_pos,x
+    sta pattern_file_base,x
+    dex
+    bpl save_pattern_base
+    lda song+7
+    ldx #0
+    asl
+    rol cache_shift_hi
+    asl
+    rol cache_shift_hi
+    clc
+    adc mark_pos+1
+    sta mark_pos+1
+    lda cache_shift_hi
+    adc mark_pos+2
+    sta mark_pos+2
+mark_ready:
     jsr validate_song
     bcc :+
     jmp close_format
@@ -2285,6 +2324,13 @@ mark_bitmap:
     sta $bf64,x
     dex
     bpl mark_bitmap
+    lda cache_mode
+    beq all_reserved
+    ; $AC00-$AFFF is the only MLI read destination during playback.
+    ; All 16 cache slots and normalized header remain protected.
+    lda #$f0
+    sta $bf6d
+all_reserved:
     lda #1
     sta reserved
     clc
@@ -2538,6 +2584,8 @@ header_done:
     lda #>song
     adc #0
     sta pattern_hi
+    lda cache_mode
+    bne extent_check
     lda song+7
     asl
     asl
@@ -2557,7 +2605,8 @@ header_done:
     beq :+
     jmp invalid
 :
-    ; 24-bit exact EOF = resident score + all sample payload bytes.
+extent_check:
+    ; 24-bit exact EOF = original score + all sample payload bytes.
     lda mark_pos
     sta file_total
     lda mark_pos+1
@@ -2601,6 +2650,10 @@ order_read:
     inx
     cpx song+8
     bne order_check
+    lda cache_mode
+    beq validate_resident_cells
+    jmp validate_cached_score
+validate_resident_cells:
     lda #0
     sta check_track
     lda pattern_lo
@@ -2748,6 +2801,10 @@ select_pattern:
     ldx order_index
 select_order_read:
     lda song,x
+    ldx cache_mode
+    beq resident_select
+    jmp cache_select
+resident_select:
     asl
     asl
     clc
@@ -2770,6 +2827,7 @@ select_order_read:
     plp
     adc read_cell+2
     sta read_cell+2
+    clc
     rts
 expected_header: .byte "nfc!",0,4,1,0,0
 pattern_lo: .byte 0
@@ -3144,3 +3202,162 @@ norm_dest: .byte 0
 norm_tmp: .byte 0
 stream_required: .byte 0
 stream_required_msg: .byte "STREAMED INSTRUMENT NEEDS M6C.",13,0
+
+; Validate every disk pattern before consent, warm the first sixteen slots.
+; PATSTAGE never overlaps the protected cache or header. During playback
+; only the main foreground calls MLI; IRQ handler never touches file state.
+validate_cached_score:
+    lda #0
+    sta cache_pattern
+    ldx #15
+    lda #$ff
+cache_clear:
+    sta cache_tag,x
+    dex
+    bpl cache_clear
+validate_next_pattern:
+    jsr read_pattern
+    bcs cache_bad
+    jsr validate_pattern_stage
+    bcs cache_bad
+    lda cache_pattern
+    cmp #16
+    bcs skip_warm
+    jsr cache_install
+skip_warm:
+    inc cache_pattern
+    lda cache_pattern
+    cmp song+7
+    bne validate_next_pattern
+    clc
+    rts
+cache_bad:
+    sec
+    rts
+read_pattern:
+    lda #<PATSTAGE
+    sta read_addr
+    lda #>PATSTAGE
+    sta read_addr+1
+    lda #0
+    sta request
+    lda #4
+    sta request+1
+    jmp read_exact
+validate_pattern_stage:
+    lda #0
+    sta check_track
+    sta read_cell+1
+    sta pattern_end_lo
+    lda #>PATSTAGE
+    sta read_cell+2
+    clc
+    adc #4
+    sta pattern_end_hi
+    jmp cell_check
+cache_install:
+    lda cache_pattern
+    and #15
+    tax
+    lda cache_pattern
+    sta cache_tag,x
+    txa
+    asl
+    asl
+    clc
+    adc #>PATCACHE
+    sta cache_dest_hi
+    sta cache_store+2
+    lda #>PATSTAGE
+    sta cache_read+2
+    ldx #4
+    ldy #0
+cache_copy:
+cache_read:
+    lda PATSTAGE,y
+cache_store:
+    sta PATCACHE,y
+    iny
+    bne cache_copy
+    inc cache_read+2
+    inc cache_store+2
+    dex
+    bne cache_copy
+    rts
+cache_select:
+    sta cache_pattern
+    and #15
+    tax
+    lda cache_tag,x
+    cmp cache_pattern
+    beq cache_hit
+    ; Compute 24-bit absolute pattern position (base + pattern*1024).
+    ; File stays open until QUIT. SET_MARK is $CE, never SET_EOF $D0.
+    lda pattern_file_base
+    sta mark_pos
+    lda #0
+    sta cache_shift_hi
+    lda cache_pattern
+    asl
+    rol cache_shift_hi
+    asl
+    rol cache_shift_hi
+    clc
+    adc pattern_file_base+1
+    sta mark_pos+1
+    lda cache_shift_hi
+    adc pattern_file_base+2
+    sta mark_pos+2
+    jsr MLI
+    .byte $ce
+    .word mark_params
+    bcc :+
+    jmp cache_bad
+:
+    ldx #2
+sync_seek_pos:
+    lda mark_pos,x
+    sta file_pos,x
+    dex
+    bpl sync_seek_pos
+    jsr read_pattern
+    bcc :+
+    jmp cache_bad
+:
+    jsr validate_pattern_stage
+    bcc :+
+    jmp cache_bad
+:
+    jsr cache_install
+cache_hit:
+    lda cache_pattern
+    and #15
+    asl
+    asl
+    clc
+    adc #>PATCACHE
+    sta cache_dest_hi
+    ; Row address = slot base + row*16.
+    lda row_count
+    asl
+    asl
+    asl
+    asl
+    sta read_cell+1
+    lda row_count
+    lsr
+    lsr
+    lsr
+    lsr
+    clc
+    adc cache_dest_hi
+    sta read_cell+2
+    clc
+    rts
+cache_mode: .byte 0
+cache_pattern: .byte 0
+cache_shift_hi: .byte 0
+cache_dest_hi: .byte 0
+pattern_file_base: .byte 0,0,0
+cache_tag: .res 16,$ff
+cache_error_msg: .byte "PATTERN CACHE READ FAILED.",13,0

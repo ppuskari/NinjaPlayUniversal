@@ -9,7 +9,7 @@ class Memory(ViaMemory):
         self.ram[0xfdda]=0x60
         self.read_path=None
         self.stale = False
-        self.mark=0;self.read_count=0
+        self.mark=0;self.read_count=0;self.pattern_reads=[];self.playback_reads=[]
     def dispatch_mli(self):
         c=self.cpu;sp=c.sp
         ret=self.ram[0x100+((sp+1)&255)]|(self.ram[0x100+((sp+2)&255)]<<8)
@@ -44,6 +44,11 @@ class Memory(ViaMemory):
                 dest=word(p+2);n=word(p+4)
                 assert self.ram[p]==4 and 0x6000<=dest<0xb000 and dest+n<=0xb000
                 self.read_count+=1
+                if dest==0xac00:
+                    self.pattern_reads.append(self.mark)
+                    if self.handler is not None and self.ram[0xbf64]==255:
+                        self.playback_reads.append(self.mark)
+                        if self.fail=='cache_short':n=max(0,n-1)
                 n=min(n,len(self.song)-self.mark)
                 if self.fail=="short" or (self.fail=="upload_short" and 0x40 in self.mli):
                     n=max(0,n-1)

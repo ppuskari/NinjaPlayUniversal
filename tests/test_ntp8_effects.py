@@ -76,6 +76,18 @@ def main():
         assert failed.assist_commands==[4,8] and not failed.assist_enabled
         assert not any(160<=r<192 and not v&1 for r,v in failed.events)
         print('A2 capability negotiation, type2/3 and type6/3 register sequence, explicit disable and fail-closed gate PASS')
+    if pathlib.Path(sys.argv[2]).name=='CACHE.NTP':
+        assert song[7]==65
+        assert len(m.pattern_reads)==65+4,m.pattern_reads
+        assert len(m.playback_reads)==4,m.playback_reads
+        assert max(m.playback_reads)>65535
+        assert not m.opened and m.handler is None
+        broken=bytearray(song);broken[pos+song[8]+64*1024+1]=255
+        rejected=run(program,bytes(broken))
+        assert not rejected.writes and not rejected.vwrites
+        failed=run(program,song,fail='cache_short')
+        assert failed.playback_reads and not failed.opened and failed.handler is None
+        print('65-pattern cache: preflight, high-offset seek, collision reload, short-read stop PASS')
     extra=4 if pathlib.Path(sys.argv[2]).name=='EXTENDED.NTP' else 0
     assert m.acks==int(ref.stderr.strip())+extra,(m.acks,ref.stderr)
     assert m.t1_events==m.acks+1
