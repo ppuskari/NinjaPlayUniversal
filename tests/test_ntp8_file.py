@@ -14,7 +14,9 @@ class Memory(ViaMemory):
         c=self.cpu;sp=c.sp
         ret=self.ram[0x100+((sp+1)&255)]|(self.ram[0x100+((sp+2)&255)]<<8)
         op=self.ram[ret+1];p=self.ram[ret+2]|(self.ram[ret+3]<<8)
-        if op not in (0xc8,0xd1,0xd0,0xca,0xcc):
+        # SET_EOF is destructive and must never be issued by a player.
+        assert op not in (0xc0,0xc1,0xc2,0xc3,0xcb,0xd0,0x81), hex(op)
+        if op not in (0xc8,0xd1,0xce,0xca,0xcc):
             if op==0x40:assert not any(self.ram[0xbf64:0xbf6e]) and self.opened
             if op==0x65:self.quit=True
             return super().dispatch_mli()
@@ -34,7 +36,7 @@ class Memory(ViaMemory):
             if op==0xd1:
                 assert self.ram[p]==2
                 self.ram[p+2:p+5]=len(self.song).to_bytes(3,"little")
-            elif op==0xd0:
+            elif op==0xce:
                 assert self.ram[p]==2
                 self.mark=int.from_bytes(self.ram[p+2:p+5],'little')
                 assert 0<=self.mark<=len(self.song)
@@ -93,7 +95,7 @@ def run(program,song,previous=None,stale=False,**kw):
     raise AssertionError(("did not QUIT",hex(c.pc),hex(c.sp),c.processorCycles,m.mli,m.acks,m.t1_events,len(m.events),m.events[-12:],m.keys))
 def expected_mli(song):
     chunks=sum((int.from_bytes(song[14+7*i:16+7*i],'little')+255)//256 for i in range(song[6]))
-    return [0xc8,0xd1]+[0xca]*(2+chunks)+[0xd0,0x40]+[0xca]*chunks+[0xcc,0x41,0x65]
+    return [0xc8,0xd1]+[0xca]*(2+chunks)+[0xce,0x40]+[0xca]*chunks+[0xcc,0x41,0x65]
 def main():
     program=pathlib.Path(sys.argv[1]).read_bytes()
     a=pathlib.Path(sys.argv[2]).read_bytes()

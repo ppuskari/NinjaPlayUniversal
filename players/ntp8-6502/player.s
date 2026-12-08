@@ -1014,7 +1014,7 @@ pending: .byte 0
 timeout: .byte 0
 cleanup_timeout: .byte 0
 allow_stale: .byte 0
-prompt: .byte 13,"NINJAPLAY M5F2 - MB/DOC SLOT 1-7?",13,0
+prompt: .byte 13,"NINJAPLAY M5F2A - MB/DOC SLOT 1-7?",13,0
 warning: .byte "SHARED; MB IOSEL + DEVSEL SAME SLOT.",13,"STOPS ALL DOC VOICES; OVERWRITES SAMPLE RAM.",13,"RESERVES CANDIDATE T1. NO OTHER TIMER USER.",13,"Y TO PLAY:",13,0
 left_msg: .byte "LEFT T1 CANDIDATE.",13,0
 right_msg: .byte "RIGHT T1 CANDIDATE.",13,0
@@ -2160,12 +2160,14 @@ capability_ok:
     lda #0
     sta mark_pos+2
     jsr MLI
-    .byte $d0
+    .byte $ce
     .word mark_params
     bcc :+
-    lda #$d0
+    pha
+    lda #$ce
     sta io_stage
-    jmp close_format
+    pla
+    jmp close_error
 :
     PRINT loaded_msg
     clc
