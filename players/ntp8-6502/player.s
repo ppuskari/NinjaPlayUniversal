@@ -213,6 +213,10 @@ upload_next_byte:
     beq next_upload_page
     lda #$45
     sta GLU,x
+    ; The final auto-increment crossed into the next page.
+    ldy upload_inst
+    lda inst_page,y
+    sta GLU+3,x
     lda copy_wave+1
     sta verify_wave+1
     lda copy_wave+2

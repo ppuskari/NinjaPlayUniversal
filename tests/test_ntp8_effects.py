@@ -19,7 +19,7 @@ def main():
         assert m.wave[page:page+256]==song[start:start+256]
     if pathlib.Path(sys.argv[2]).name in ('MULTI.NTP','SINE.NTP'):
         d=run(program,song,direct=True)
-        assert d.events==m.events and d.direct_reads==256*song[6]
+        assert d.events==m.events and d.direct_reads==256*song[6],(d.direct_reads,len(d.events),len(m.events),d.ptr,d.direct_result)
         assert d.wave==m.wave
         failed=run(program,song,direct=True,bad_readback=True)
         assert failed.direct_reads==1 and not any(160<=r<192 and not v&1 for r,v in failed.events)
