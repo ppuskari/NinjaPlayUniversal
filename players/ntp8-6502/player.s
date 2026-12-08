@@ -8,7 +8,7 @@ KBD = $C000
 KBDSTRB = $C010
 MLI = $BF00
 GLU = $C080
-song = $4800
+song = $5000
 IOBUF = $B000
 .macro PRINT msg
     .local loop, done
@@ -202,6 +202,11 @@ clear_tracks:
     sta trem_rate,x
     sta trem_depth,x
     sta trem_phase,x
+    sta sounding,x
+    sta retrig_count,x
+    sta cut_count,x
+    sta delay_count,x
+    sta delayed_note,x
     dex
     bpl clear_tracks
     jsr setup_tune
@@ -209,16 +214,25 @@ clear_tracks:
     sta speed
     lda #0
     sta order_index
+    sta loop_row
+    sta loop_active
+    sta pattern_delay
     jsr select_pattern
     PRINT playing_msg
     jsr arm_timer
     ; Wait for first hardware tick before row zero, like native NTP.
     jsr wait_one_tick
-    bcc next_row
+    bcs initial_stop
+    jmp next_row
+initial_stop:
     jmp stop
 next_row:
     lda #0
     sta track
+    sta flow_kind
+    sta loop_jump
+    sta row_stop
+    sta row_tempo
 track_loop:
     lda track
     asl
@@ -235,15 +249,8 @@ track_loop:
     sta tr_param,x
     lda effect
     sta tr_fx,x
-    ; F00 stops now; F01..F1F update ticks per row.
-    lda effect
-    cmp #15
-    bne remember
-    lda parameter
-    bne :+
-    jmp stop
-:
-    sta speed
+    ; F00 is deferred until all tracks in this row have been handled.
+    jsr row_flow
 remember:
     ldx track
     lda instrument
@@ -263,38 +270,81 @@ save_arp:
     sta arp_base,x
 row_halt:
     lda effect
+    cmp #14
+    bne check_porta_halt
+    lda parameter
+    and #$f0
+    cmp #$d0
+    bne long_skip_1
+    jmp gain
+long_skip_1:
+check_porta_halt:
+    lda effect
     cmp #3
-    beq gain
+    bne long_skip_2
+    jmp gain
+long_skip_2:
     lda note
-    beq gain
+    bne long_skip_3
+    jmp gain
+long_skip_3:
     lda selected,x
-    beq gain
+    bne long_skip_4
+    jmp gain
+long_skip_4:
     jsr halt_pair
 gain:
+    ldx track
+    lda instrument
+    beq gain_effect
+    lda song+16
+    sta tr_vol,x
+gain_effect:
+    lda effect
+    cmp #14
+    bne gain_regular
+    jsr ext_row
+    jmp gain_emit_check
+gain_regular:
+    cmp #12
+    bne gain_emit_check
+    lda parameter
+    cmp #65
+    bcc volume_c_ok
+    lda #64
+volume_c_ok:
+    sta tr_vol,x
+gain_emit_check:
+    lda instrument
+    bne gain_emit
     lda effect
     cmp #12
-    bne default_gain
-    ldx parameter
-    cpx #65
-    bcc set_gain
-    ldx #64
-    bne set_gain
-default_gain:
-    lda instrument
-    beq pitch
-    ldx song+16          ; instrument default volume
-set_gain:
-    txa
-    ldx track
-    sta tr_vol,x
+    beq gain_emit
+    cmp #14
+    beq long_skip_5
+    jmp pitch
+long_skip_5:
+    lda parameter
+    and #$f0
+    cmp #$a0
+    beq gain_emit
+    cmp #$b0
+    beq long_skip_6
+    jmp pitch
+long_skip_6:
+gain_emit:
     jsr write_gain
 pitch:
     jsr setup_effect
     lda note
-    beq next_track
+    bne note_present
+    jmp next_track
+note_present:
     ldx track
     lda selected,x
-    beq next_track
+    bne note_selected
+    jmp next_track
+note_selected:
     lda effect
     cmp #3
     bne normal_note
@@ -308,8 +358,12 @@ normal_note:
     jsr start_note
     jmp next_track
 start_note:
+    ldx track
+    lda #1
+    sta sounding,x
     jsr note_period
     jsr write_freq
+restart_voice:
     lda osc
     clc
     adc #$80
@@ -338,8 +392,20 @@ next_track:
     inc track
     lda track
     cmp #4
-    beq wait_row
+    bne long_skip_7
+    jmp finish_row
+long_skip_7:
     jmp track_loop
+finish_row:
+    lda row_tempo
+    beq no_tempo_change
+    jsr change_tempo
+no_tempo_change:
+    lda row_stop
+    bne long_skip_8
+    jmp wait_row
+long_skip_8:
+    jmp stop
 wait_row:
     lda #0
     sta arp_phase
@@ -351,7 +417,9 @@ wait_tick:
     jmp stop
 :
     dec ticks_left
-    beq advance_row
+    bne long_skip_9
+    jmp end_row_ticks
+long_skip_9:
     inc arp_phase
     lda arp_phase
     cmp #3
@@ -360,24 +428,66 @@ wait_tick:
     sta arp_phase
 :
     jsr effects_tick
-    bcc wait_tick
+    bcs long_skip_10
+    jmp wait_tick
+long_skip_10:
     PRINT effect_error
     jmp stop
+end_row_ticks:
+    lda pattern_delay
+    beq advance_row
+    dec pattern_delay
+    lda #0
+    sta arp_phase
+    jsr effects_tick
+    bcs long_skip_11
+    jmp wait_row
+long_skip_11:
+    jmp stop
 advance_row:
+    lda flow_kind
+    beq normal_advance
+    lda #0
+    sta loop_active
+    sta loop_row
+    lda flow_kind
+    cmp #1
+    bne break_order
+    lda flow_dest
+    sta order_index
+    lda #0
+    sta row_count
+    jmp seek_order
+break_order:
+    inc order_index
+    lda flow_dest
+    sta row_count
+    jmp seek_order
+normal_advance:
+    lda loop_jump
+    beq increment_row
+    lda loop_row
+    sta row_count
+    jmp seek_order
+increment_row:
     inc row_count
     lda row_count
     cmp #64
-    bne row_ready
+    beq next_order
+    jmp next_row
+next_order:
     inc order_index
-    lda order_index
-    cmp song+8
-    bne order_ready
-    jmp stop
-order_ready:
     lda #0
     sta row_count
+    sta loop_row
+    sta loop_active
+seek_order:
+    lda order_index
+    cmp song+8
+    bcc seek_valid
+    jmp stop
+seek_valid:
     jsr select_pattern
-row_ready:
     jmp next_row
 stop:
     jsr disarm_timer
@@ -683,7 +793,7 @@ pending: .byte 0
 timeout: .byte 0
 cleanup_timeout: .byte 0
 allow_stale: .byte 0
-prompt: .byte 13,"NINJAPLAY M5D2 - MB/DOC SLOT 1-7?",13,0
+prompt: .byte 13,"NINJAPLAY M5D3 - MB/DOC SLOT 1-7?",13,0
 warning: .byte "SHARED; MB IOSEL + DEVSEL SAME SLOT.",13,"STOPS ALL DOC VOICES; OVERWRITES SAMPLE RAM.",13,"RESERVES CANDIDATE T1. NO OTHER TIMER USER.",13,"Y TO PLAY:",13,0
 left_msg: .byte "LEFT T1 CANDIDATE.",13,0
 right_msg: .byte "RIGHT T1 CANDIDATE.",13,0
@@ -714,6 +824,7 @@ selected: .res 4,0
 setup_tune:
     lda song+17
     and #15
+set_tune_a:
     tax
     lda tune_ptr_lo,x
     sta delta_read+1
@@ -848,6 +959,10 @@ fx_track:
     bne :+
     jmp fx_trem
 :
+    cmp #14
+    bne :+
+    jmp ext_tick
+:
     jmp fx_next
 fx_arp:
     lda tr_param,x
@@ -892,23 +1007,34 @@ arp_add:
 fx_next_jump:
     jmp fx_next
 fx_up:
+    lda tr_param,x
+    jsr fine_up
+    jmp fx_next
+fine_up:
+    sta step_amount
     lda tr_per_lo,x
     ora tr_per_hi,x
-    bne :+
-    jmp fx_next
-:
+    bne up_active
+    rts
+up_active:
     lda tr_per_lo,x
     sec
-    sbc tr_param,x
+    sbc step_amount
     sta tr_per_lo,x
     lda tr_per_hi,x
     sbc #0
     sta tr_per_hi,x
-    bcc clamp_low
-    bne emit_freq
+    bcs long_skip_12
+    jmp clamp_low
+long_skip_12:
+    beq long_skip_13
+    jmp emit_freq
+long_skip_13:
     lda tr_per_lo,x
     cmp #27
-    bcs emit_freq
+    bcc long_skip_14
+    jmp emit_freq
+long_skip_14:
 clamp_low:
     lda #27
     sta tr_per_lo,x
@@ -916,32 +1042,42 @@ clamp_low:
     sta tr_per_hi,x
     jmp emit_freq
 fx_down:
+    lda tr_param,x
+    jsr fine_down
+    jmp fx_next
+fine_down:
+    sta step_amount
     lda tr_per_lo,x
     ora tr_per_hi,x
-    bne :+
-    jmp fx_next
-:
+    bne down_active
+    rts
+down_active:
     lda tr_per_lo,x
     clc
-    adc tr_param,x
+    adc step_amount
     sta tr_per_lo,x
     lda tr_per_hi,x
     adc #0
     sta tr_per_hi,x
     cmp #>1814
-    bcc emit_freq
-    bne clamp_high
+    bcs long_skip_15
+    jmp emit_freq
+long_skip_15:
+    beq long_skip_16
+    jmp clamp_high
+long_skip_16:
     lda tr_per_lo,x
     cmp #<1814
-    bcc emit_freq
+    bcs long_skip_17
+    jmp emit_freq
+long_skip_17:
 clamp_high:
     lda #<1814
     sta tr_per_lo,x
     lda #>1814
     sta tr_per_hi,x
 emit_freq:
-    jsr write_freq
-    jmp fx_next
+    jmp write_freq
 fx_vol:
     jsr volume_delta
     jsr write_gain
@@ -975,7 +1111,9 @@ fx_next:
     inc track
     lda track
     cmp #4
-    beq fx_done
+    bne long_skip_18
+    jmp fx_done
+long_skip_18:
     jmp fx_track
 fx_done:
     clc
@@ -1097,7 +1235,9 @@ porta_none:
     rts
 fx_porta:
     jsr porta_step
-    bcc porta_skip
+    bcs long_skip_19
+    jmp porta_skip
+long_skip_19:
     jsr write_freq
 porta_skip:
     jmp fx_next
@@ -1108,7 +1248,9 @@ fx_porta_vol:
     jsr volume_delta
     jsr write_gain
     plp
-    bcc porta_skip
+    bcs long_skip_20
+    jmp porta_skip
+long_skip_20:
     jsr write_freq
     jmp fx_next
 ; A=phase (0..63), Y=depth (0..15), result signed 8-bit sine delta.
@@ -1180,10 +1322,14 @@ vib_sign:
     sta tr_per_hi,x
     ; Base >=27 and |delta|<=15: result cannot be negative.
     ; Carry may clear when subtracting a negative signed delta.
-    bne vib_check_max
+    beq long_skip_21
+    jmp vib_check_max
+long_skip_21:
     lda tr_per_lo,x
     cmp #27
-    bcs vib_emit
+    bcc long_skip_22
+    jmp vib_emit
+long_skip_22:
 vib_min:
     lda #27
     sta tr_per_lo,x
@@ -1192,11 +1338,17 @@ vib_min:
     jmp vib_emit
 vib_check_max:
     cmp #>1814
-    bcc vib_emit
-    bne vib_max
+    bcs long_skip_23
+    jmp vib_emit
+long_skip_23:
+    beq long_skip_24
+    jmp vib_max
+long_skip_24:
     lda tr_per_lo,x
     cmp #<1814
-    bcc vib_emit
+    bcs long_skip_25
+    jmp vib_emit
+long_skip_25:
 vib_max:
     lda #<1814
     sta tr_per_lo,x
@@ -1234,6 +1386,309 @@ trem_min:
 trem_emit:
     jsr emit_gain_a
     jmp fx_next
+; Extended row/tick effects and flow. Match native reference including
+; E90 retrigger every nonzero tick, ED0/EC0 no delayed action.
+row_flow:
+    lda effect
+    cmp #11
+    bne flow_break
+    lda #1
+    sta flow_kind
+    lda parameter
+    and #127
+    sta flow_dest
+    rts
+flow_break:
+    cmp #13
+    bne flow_speed
+    lda #2
+    sta flow_kind
+    lda parameter
+    and #15
+    cmp #10
+    bcs break_zero
+    sta flow_dest
+    lda parameter
+    lsr
+    lsr
+    lsr
+    lsr
+    cmp #7
+    bcs break_zero
+    asl
+    sta step_amount
+    asl
+    asl
+    clc
+    adc step_amount
+    clc
+    adc flow_dest
+    cmp #64
+    bcs break_zero
+    sta flow_dest
+    rts
+break_zero:
+    lda #0
+    sta flow_dest
+    rts
+flow_speed:
+    cmp #15
+    bne flow_done
+    lda parameter
+    beq flow_stop
+    cmp #32
+    bcs flow_tempo
+    sta speed
+    rts
+flow_tempo:
+    sta row_tempo
+    rts
+flow_stop:
+    lda #1
+    sta row_stop
+flow_done:
+    rts
+ext_row:
+    lda parameter
+    and #15
+    sta ext_arg
+    lda parameter
+    lsr
+    lsr
+    lsr
+    lsr
+    cmp #1
+    bne long_skip_26
+    jmp er_up
+long_skip_26:
+    cmp #2
+    bne long_skip_27
+    jmp er_down
+long_skip_27:
+    cmp #5
+    bne long_skip_28
+    jmp er_tune
+long_skip_28:
+    cmp #6
+    bne long_skip_29
+    jmp er_loop
+long_skip_29:
+    cmp #9
+    bne long_skip_30
+    jmp er_retrig
+long_skip_30:
+    cmp #10
+    bne long_skip_31
+    jmp er_volup
+long_skip_31:
+    cmp #11
+    bne long_skip_32
+    jmp er_voldown
+long_skip_32:
+    cmp #12
+    bne long_skip_33
+    jmp er_cut
+long_skip_33:
+    cmp #13
+    bne long_skip_34
+    jmp er_delay
+long_skip_34:
+    cmp #14
+    bne long_skip_35
+    jmp er_patdelay
+long_skip_35:
+    rts
+er_up:
+    lda note
+    beq long_skip_36
+    jmp er_done
+long_skip_36:
+    lda ext_arg
+    jmp fine_up
+er_down:
+    lda note
+    beq long_skip_37
+    jmp er_done
+long_skip_37:
+    lda ext_arg
+    jmp fine_down
+er_tune:
+    lda selected,x
+    bne long_skip_38
+    jmp er_done
+long_skip_38:
+    lda ext_arg
+    jmp set_tune_a
+er_loop:
+    lda ext_arg
+    bne loop_end
+    lda row_count
+    sta loop_row
+    rts
+loop_end:
+    lda loop_active
+    bne loop_repeat
+    lda #1
+    sta loop_active
+    lda ext_arg
+    sta loop_remaining
+    jmp loop_again
+loop_repeat:
+    dec loop_remaining
+    bne loop_again
+    lda #0
+    sta loop_active
+    rts
+loop_again:
+    lda #1
+    sta loop_jump
+    rts
+er_retrig:
+    lda #0
+    sta retrig_count,x
+    rts
+er_volup:
+    lda tr_vol,x
+    clc
+    adc ext_arg
+    cmp #65
+    bcs long_skip_39
+    jmp er_volstore
+long_skip_39:
+    lda #64
+    beq long_skip_40
+    jmp er_volstore
+long_skip_40:
+er_voldown:
+    lda tr_vol,x
+    sec
+    sbc ext_arg
+    bcc long_skip_41
+    jmp er_volstore
+long_skip_41:
+    lda #0
+er_volstore:
+    sta tr_vol,x
+    rts
+er_cut:
+    lda ext_arg
+    sta cut_count,x
+    rts
+er_delay:
+    lda ext_arg
+    sta delay_count,x
+    lda note
+    sta delayed_note,x
+    lda #0
+    sta note
+    rts
+er_patdelay:
+    lda ext_arg
+    sta pattern_delay
+er_done:
+    rts
+ext_tick:
+    lda tr_param,x
+    and #$f0
+    cmp #$90
+    beq et_retrig
+    cmp #$c0
+    beq et_cut
+    cmp #$d0
+    beq et_delay
+    jmp fx_next
+et_retrig:
+    lda tr_param,x
+    and #15
+    sta ext_arg
+    inc retrig_count,x
+    lda retrig_count,x
+    cmp ext_arg
+    bcs long_skip_42
+    jmp et_next
+long_skip_42:
+    lda #0
+    sta retrig_count,x
+    lda sounding,x
+    bne long_skip_43
+    jmp et_next
+long_skip_43:
+    jsr halt_pair
+    jsr restart_voice
+    jmp fx_next
+et_cut:
+    lda cut_count,x
+    bne long_skip_44
+    jmp et_next
+long_skip_44:
+    dec cut_count,x
+    beq long_skip_45
+    jmp et_next
+long_skip_45:
+    lda #0
+    sta tr_vol,x
+    jsr write_gain
+    jmp fx_next
+et_delay:
+    lda delay_count,x
+    bne long_skip_46
+    jmp et_next
+long_skip_46:
+    dec delay_count,x
+    beq long_skip_47
+    jmp et_next
+long_skip_47:
+    lda delayed_note,x
+    bne long_skip_48
+    jmp et_next
+long_skip_48:
+    sta note
+    lda #0
+    sta delayed_note,x
+    lda selected,x
+    bne long_skip_49
+    jmp et_next
+long_skip_49:
+    jsr halt_pair
+    jsr write_gain
+    jsr start_note
+et_next:
+    jmp fx_next
+; Nominal VIA clock 1.023MHz; tracker tick = 2.5/BPM seconds.
+; Restart T1 on the row boundary, with interrupts briefly masked.
+change_tempo:
+    sec
+    sbc #32
+    tay
+    php
+    sei
+    ldx via_side
+    txa
+    ora #4
+    tax
+    lda tempo_lo,y
+    jsr via_write
+    inx
+    lda tempo_hi,y
+    jsr via_write
+    plp
+    rts
+step_amount: .byte 0
+ext_arg: .byte 0
+flow_kind: .byte 0
+flow_dest: .byte 0
+row_stop: .byte 0
+row_tempo: .byte 0
+loop_row: .byte 0
+loop_active: .byte 0
+loop_remaining: .byte 0
+loop_jump: .byte 0
+pattern_delay: .byte 0
+sounding: .res 4,0
+retrig_count: .res 4,0
+cut_count: .res 4,0
+delay_count: .res 4,0
+delayed_note: .res 4,0
 calc_lo: .byte 0
 target_lo: .res 4,0
 target_hi: .res 4,0
@@ -1265,7 +1720,7 @@ gain_table:
     .byte (I*180)/64
 .endrepeat
 ; File acquisition precedes timer allocation and any destructive hardware writes.
-; Check $4800-$AFFF and $B000-$B3FF are free before OPEN.
+; Check $5000-$AFFF and $B000-$B3FF are free before OPEN.
 ; READ must target unprotected pages. Reserve song pages after CLOSE.
 ; The loader owns only its own file handle.
 key:
@@ -1356,7 +1811,7 @@ path_ready:
     jmp close_format
 :
     lda eof_size+1
-    cmp #$68
+    cmp #$60
     bcc length_ok
     beq :+
     jmp close_format
@@ -1447,10 +1902,10 @@ close_file:
 check_memory:
     ldx #0
 check_bitmap:
-    lda $bf61,x
+    lda $bf62,x
     bne unavailable
     inx
-    cpx #13
+    cpx #12
     bne check_bitmap
     lda $bf6e
     and #$f0
@@ -1459,9 +1914,9 @@ check_bitmap:
     rts
 reserve_memory:
     lda #$ff
-    ldx #12
+    ldx #11
 mark_bitmap:
-    sta $bf61,x
+    sta $bf62,x
     dex
     bpl mark_bitmap
     lda #1
@@ -1475,16 +1930,16 @@ release_memory:
     lda reserved
     beq released
     lda #0
-    ldx #12
+    ldx #11
 unmark_bitmap:
-    sta $bf61,x
+    sta $bf62,x
     dex
     bpl unmark_bitmap
     sta reserved
 released:
     rts
 ; Exact v0 layout: 4 tracks, one untuned ideal 256-byte loop,
-; 1..25 patterns, 1..255 orders, stereo route 0/1.
+; 1..23 patterns, 1..255 orders, stereo route 0/1.
 ; Validate *all* order and pattern bytes before any DOC write.
 .macro REQUIRE_EQ value
     cmp #value
@@ -1508,7 +1963,7 @@ skip_count:
     bne :+
     jmp invalid_near
 :
-    cmp #26
+    cmp #24
     bcc :+
     jmp invalid_near
 :
@@ -1613,24 +2068,61 @@ cell_check:
     sta effect
     jsr get_byte
     ldx effect
-    beq arpeggio_check
+    bne long_skip_50
+    jmp arpeggio_check
+long_skip_50:
     cpx #1
-    beq cell_done
+    bne long_skip_51
+    jmp cell_done
+long_skip_51:
     cpx #8
-    bcc cell_done
-    cpx #10
-    beq cell_done
-    cpx #12
-    beq cell_done
+    bcs long_skip_52
+    jmp cell_done
+long_skip_52:
+    cpx #9
+    bcs long_skip_53
+    jmp invalid
+long_skip_53:
+    cpx #14
+    bcs long_skip_54
+    jmp cell_done
+long_skip_54:
+    beq validate_extended
     cpx #15
-    beq :+
+    bne long_skip_55
+    jmp cell_done
+long_skip_55:
+    beq long_skip_56
     jmp invalid
-:
-    cmp #32
-    bcc :+
+long_skip_56:
+validate_extended:
+    lsr
+    lsr
+    lsr
+    lsr
+    cmp #3
+    bcs long_skip_57
+    jmp cell_done
+long_skip_57:
+    cmp #5
+    bne long_skip_58
+    jmp cell_done
+long_skip_58:
+    cmp #6
+    bne long_skip_59
+    jmp cell_done
+long_skip_59:
+    cmp #8
+    bcs long_skip_60
     jmp invalid
-:
-    bcc cell_done
+long_skip_60:
+    cmp #15
+    bcs long_skip_61
+    jmp cell_done
+long_skip_61:
+    bcc long_skip_62
+    jmp invalid
+long_skip_62:
 arpeggio_check:
     pha
     and #15
@@ -1646,7 +2138,9 @@ arpeggio_check:
     clc
     adc check_note
     cmp #73
-    bcc cell_done
+    bcs long_skip_63
+    jmp cell_done
+long_skip_63:
     bcc :+
     jmp invalid
 :
@@ -1673,8 +2167,23 @@ select_pattern:
     clc
     adc pattern_hi
     sta read_cell+2
-    lda pattern_lo
+    lda row_count
+    asl
+    asl
+    asl
+    asl
+    clc
+    adc pattern_lo
     sta read_cell+1
+    php
+    lda row_count
+    lsr
+    lsr
+    lsr
+    lsr
+    plp
+    adc read_cell+2
+    sta read_cell+2
     rts
 expected_header: .byte "nfc!",0,4,1,0,0
 pattern_lo: .byte 0

@@ -61,6 +61,8 @@ def main():
     q=[0,3212,6393,9512,12540,15447,18205,20788,23170,25330,27246,28899,30274,31357,32138,32610,32768]
     m=[(q[min(j,32-j)]*d+16384)//32768 for d in range(16) for j in range(32)]
     out+=table("mod_lut0",m[:256])+table("mod_lut1",m[256:])
+    t=[(2557500+b//2)//b-2 for b in range(32,256)]
+    out+=table("tempo_lo",t)+table("tempo_hi",[v>>8 for v in t])
     (a.out/"frequency.inc").write_text(out)
 if __name__=="__main__":
     main()

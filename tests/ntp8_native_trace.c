@@ -15,5 +15,6 @@ int main(int argc,char **argv){
     n=fread(image,1,sizeof image,f);fclose(f);
     if(ntp_load(&song,image,n)||npu_bus_init(&bus,NULL,rd,wr,NULL)||ntp_seq_start(&seq,&song,&bus,180,0))return 2;
     for(i=1;i<30000&&seq.playing;i++)if(ntp_seq_irq(&seq,i))return 3;
+    fprintf(stderr,"%u\n",(unsigned)seq.ticks);
     return seq.playing?4:0;
 }

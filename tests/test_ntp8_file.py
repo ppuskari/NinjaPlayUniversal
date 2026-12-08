@@ -14,7 +14,7 @@ class Memory(ViaMemory):
         ret=self.ram[0x100+((sp+1)&255)]|(self.ram[0x100+((sp+2)&255)]<<8)
         op=self.ram[ret+1];p=self.ram[ret+2]|(self.ram[ret+3]<<8)
         if op not in (0xc8,0xd1,0xca,0xcc):
-            if op==0x40:assert self.ram[0xbf61:0xbf6e]==b'\xff'*13 and not self.opened
+            if op==0x40:assert self.ram[0xbf62:0xbf6e]==b'\xff'*12 and not self.opened
             if op==0x65:self.quit=True
             return super().dispatch_mli()
         self.mli.append(op);c.p&=~1
@@ -22,7 +22,7 @@ class Memory(ViaMemory):
         if op==0xc8:
             assert self.ram[p]==3 and word(p+3)==0xb000 and not self.opened
             path=word(p+1);self.read_path=bytes(self.ram[path+1:path+1+self.ram[path]])
-            assert not any(self.ram[0xbf61:0xbf6e])
+            assert not any(self.ram[0xbf62:0xbf6e])
             assert not self.ram[0xbf6e]&0xf0
             if self.fail=="open":c.p|=1;c.a=0x46
             else:
@@ -34,14 +34,14 @@ class Memory(ViaMemory):
                 assert self.ram[p]==2
                 self.ram[p+2:p+5]=len(self.song).to_bytes(3,"little")
             elif op==0xca:
-                assert self.ram[p]==4 and word(p+2)==0x4800 and word(p+4)==len(self.song)
-                assert len(self.song)<=0x6800
+                assert self.ram[p]==4 and word(p+2)==0x5000 and word(p+4)==len(self.song)
+                assert len(self.song)<=0x6000
                 n=len(self.song)-(self.fail=="short")
                 # Real MLI rejects protected destination pages ($56).
-                if any(self.ram[0xbf58+(page>>3)] & (0x80>>(page&7)) for page in range(0x48,0x48+(n+255)//256)):
+                if any(self.ram[0xbf58+(page>>3)] & (0x80>>(page&7)) for page in range(0x50,0x50+(n+255)//256)):
                     c.p|=1;c.a=0x56
                 else:
-                    self.ram[0x4800:0x4800+n]=self.song[:n]
+                    self.ram[0x5000:0x5000+n]=self.song[:n]
                     self.ram[p+6:p+8]=n.to_bytes(2,"little")
             else:
                 assert self.ram[p]==1
@@ -67,7 +67,7 @@ def run(program,song,previous=None,stale=False,**kw):
     for _ in range(6000000):
         if c.pc==0xbf00:
             if not m.dispatch_mli():
-                assert not m.opened and not any(m.ram[0xbf61:0xbf6e])
+                assert not m.opened and not any(m.ram[0xbf62:0xbf6e])
                 return m
         else:
             if c.pc==key_entry and not m.keys:m.keys.append(0xc1)
@@ -107,7 +107,7 @@ def main():
     print("M5C2: five launches on retained VIA state, masked stale recovery, decline, busy rejection, right fallback PASS")
     typed=run(program,b,keys=tuple([0xb4]+[ord(c)|128 for c in "ALT.NTP"]+[0x8d,0xd9]))
     assert typed.read_path==b"ALT.NTP"
-    for bad,kw in [(a[:-1],{}),(a+b"\0",{}),(b"\0"+a[1:],{}),(a[:20]+b"\x01"+a[21:],{}),(a[:21]+b"\xff"+a[22:],{}),(a,{"fail":"short"}),(a,{"fail":"open"}),(b"x"*0x6801,{})]:
+    for bad,kw in [(a[:-1],{}),(a+b"\0",{}),(b"\0"+a[1:],{}),(a[:20]+b"\x01"+a[21:],{}),(a[:21]+b"\xff"+a[22:],{}),(a,{"fail":"short"}),(a,{"fail":"open"}),(b"x"*0x6001,{})]:
         m=run(program,bad,keys=(0xb4,0x8d),**kw)
         assert not m.writes and not m.vwrites and 0x40 not in m.mli,m.mli
     print("M5C: disk OPEN/EOF/READ/CLOSE, default and typed pathname, order list, waveform, malformed/short/missing/oversized rejection PASS")

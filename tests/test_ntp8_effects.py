@@ -5,7 +5,8 @@ def main():
     program=pathlib.Path(sys.argv[1]).read_bytes()
     song=pathlib.Path(sys.argv[2]).read_bytes()
     m=run(program,song)
-    c=[tuple(map(int,l.split())) for l in subprocess.check_output([sys.argv[3],sys.argv[2]],text=True).splitlines()]
+    ref=subprocess.run([sys.argv[3],sys.argv[2]],text=True,capture_output=True,check=True)
+    c=[tuple(map(int,l.split())) for l in ref.stdout.splitlines()]
     # ignore timer oscillator and initial/final global HALT outside music.
     # Per-oscillator sequence avoids cross-track setup ordering differences.
     for osc in range(8):
@@ -13,7 +14,13 @@ def main():
         b=[(r,v) for r,v in c if r<224 and r%32==osc]
         assert a==b,(osc,len(a),len(b),next(((i,x,y) for i,(x,y) in enumerate(zip(a,b)) if x!=y),None))
     assert m.wave[song[18]*256:(song[18]+1)*256]==song[-256:]
-    stop_row=next(i for i in range(64) if song[21+i*16+2:21+i*16+4]==bytes((15,0)))
-    assert m.acks==1+6*stop_row,m.acks
+    assert m.acks==int(ref.stderr.strip()),(m.acks,ref.stderr)
+    assert m.t1_events==m.acks+1
+    if pathlib.Path(sys.argv[2]).name=='EXTENDED.NTP':
+        expected=[(2557500+b//2)//b-2 for b in (150,100)]
+        writes=m.vwrites
+        actual=[writes[i][2]|(writes[i+1][2]<<8) for i in range(len(writes)-1) if writes[i][1]==4 and writes[i+1][1]==5]
+        assert actual==[0x4fea,*expected,0x20],actual
+        print('Variable tempo latch writes and clean final expiration PASS')
     print("Exact per-oscillator register trace against native C engine PASS")
 if __name__=="__main__":main()
