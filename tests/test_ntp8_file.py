@@ -73,7 +73,7 @@ def run(program,song,previous=None,stale=False,**kw):
             if c.pc==key_entry and not m.keys:m.keys.append(0xc1)
             c.step()
         m.advance()
-    raise AssertionError("did not QUIT")
+    raise AssertionError(("did not QUIT",hex(c.pc),hex(c.sp),c.processorCycles,m.mli,m.acks,m.t1_events,len(m.events),m.events[-12:],m.keys))
 def main():
     program=pathlib.Path(sys.argv[1]).read_bytes()
     a=pathlib.Path(sys.argv[2]).read_bytes()
