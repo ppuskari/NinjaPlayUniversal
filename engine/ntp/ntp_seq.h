@@ -2,9 +2,12 @@
 #define NPU_NTP_SEQ_H
 #include "ntp_load.h"
 #include "doc_bus.h"
-/* M2E resident subset: no streaming, finetune or advanced tracker effects.
+/* M2E resident subset: no streaming or advanced tracker effects.
  * Caller owns song and backend. Service each native timer interrupt promptly. */
-typedef struct { uint8_t instrument, volume; } ntp_seq_track;
+typedef struct {
+    uint8_t instrument, volume, note, arp_base, effect, parameter;
+    uint16_t period;
+} ntp_seq_track;
 typedef struct {
     const ntp_song *song;
     npu_bus *bus;
