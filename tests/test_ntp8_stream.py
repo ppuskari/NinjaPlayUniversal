@@ -1,0 +1,79 @@
+"""Actual assembled 6502 program, mock ProDOS/VIA and SMM/DOC lease ABI.
+Not a physical timing, ROM, SDRAM or audio equivalence test."""
+import pathlib,sys,zlib
+import test_ntp8_file as base
+Original=base.Memory
+class StreamMemory(Original):
+    def __init__(self,program,song,bind_fail=False,**kw):
+        super().__init__(program,song,**kw)
+        self.args=bytearray(4);self.seq=0;self.rc=0;self.staged=bytearray()
+        self.size=0;self.owned=False;self.scanned=False;self.bound=False;self.enabled=False
+        self.commands=[];self.descriptors=[];self.bind_fail=bind_fail
+    def __getitem__(self,a):
+        if a==0xc0b0:return ord('M')
+        if a==0xc0b1:return ord('B')
+        if a==0xc0b3:return 2
+        if a in (0xc0ba,0xc0bb):return self.seq
+        if a==0xc0bc:return self.rc
+        if a==0xc0c9:return 0x24|(0x40 if self.enabled else 0)
+        if a==0xc0cd:return 0xd1
+        return super().__getitem__(a)
+    def __setitem__(self,a,v):
+        if 0xc0b8<=a<=0xc0bb:self.args[a-0xc0b8]=v;return
+        if a==0xc0b5:
+            assert self.owned and len(self.staged)<self.size
+            self.staged.append(v);return
+        if a==0xc0b4:
+            arg=int.from_bytes(self.args,'little')
+            self.commands.append(v);self.seq=(self.seq+1)&255;self.rc=0
+            if v==0x39:self.rc=0x55
+            elif v==0x31:
+                assert not self.owned;self.owned=True;self.size=arg
+            elif v==0x32:
+                assert self.size==len(self.staged)==len(self.song)
+                assert self.staged==self.song and arg==zlib.crc32(self.song)
+            elif v==0x38:self.scanned=True;self.rc=0x54
+            elif v==0x3a:
+                assert self.scanned and arg==zlib.crc32(self.song)
+                if self.bind_fail:self.rc=0xf2
+                else:self.bound=True
+            elif v==0x3b:
+                assert not self.enabled;self.bound=False
+            elif v==0x34:
+                assert not self.bound;self.owned=False
+            else:raise AssertionError(hex(v))
+            return
+        if a==0xc0ca and v in (0x10,0x20):
+            if v==0x10:assert self.bound
+            self.enabled=v==0x10;return
+        if a==0xc0c1 and self.enabled and not self.ctrl&64 and self.ptr==0xf1 and v:
+            p=int.from_bytes(self.reg[0xe8:0xeb],'little')
+            e=int.from_bytes(self.reg[0xeb:0xee],'little')
+            l=int.from_bytes(self.reg[0xee:0xf1],'little')
+            assert p<e<=self.size and (v==1 or l+8<=e)
+            self.descriptors.append((self.reg[0xe7],p,e,l,v))
+        if a==0xc0c1 and self.enabled and not self.ctrl&64 and 0xa0<=self.ptr<0xa8 and not v&1:
+            assert self.ptr&1 and self.bound and self.reg[0xc0+self.ptr-0xa0]==9
+        super().__setitem__(a,v)
+    def dispatch_mli(self):
+        if self.enabled:
+            c=self.cpu;sp=c.sp
+            ret=self.ram[0x100+((sp+1)&255)]|(self.ram[0x100+((sp+2)&255)]<<8)
+            assert self.ram[ret+1] not in (0xca,0xce), "disk access during playback"
+        return super().dispatch_mli()
+base.Memory=StreamMemory
+program=pathlib.Path(sys.argv[1]).read_bytes()
+song=pathlib.Path(sys.argv[2]).read_bytes()
+m=base.run(program,song)
+assert m.commands==[0x39,0x31,0x32,0x38,0x3a,0x3b,0x34],m.commands
+assert not m.owned and not m.bound and not m.enabled and not any(m.wave)
+start=9+1+12+30+1+1024
+length=int.from_bytes(song[23:26],'little')
+# v2 header 9 + title length 1 + 4*3 tracks = 22; type at 22, length at 23
+second=start+length
+assert m.descriptors==[(0,start,second,start,1),(1,second,second+280,second+23,3),(1,second,second+280,second+23,3)],m.descriptors
+assert m.acks>0 and not m.playback_reads
+bad=base.run(program,song,bind_fail=True)
+assert not bad.writes and not bad.vwrites and not bad.owned
+assert bad.commands[-2:]==[0x3b,0x34]
+print("PASS actual streamed SYS: whole-file CRC, descriptor offsets/loop, no disk during playback, lease cleanup and bind refusal")
