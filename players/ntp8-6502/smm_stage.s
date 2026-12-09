@@ -103,6 +103,21 @@ open_file:
     bne :+
     jmp quit
 :
+    lda path
+    cmp #1
+    bne normal_open
+    lda path+1
+    cmp #'!'
+    bne normal_open
+    lda #1
+    sta direct_mode
+    lda #0
+    sta eof
+    sta eof+1
+    lda #$48
+    sta eof+2
+    jmp size_ok
+normal_open:
     lda #$c8
     sta mli_op
     jsr MLI
@@ -171,6 +186,10 @@ size_ok:
     lda #1
     sta owned
     PRINT loading_msg
+    lda direct_mode
+    beq :+
+    jmp generate
+:
     lda #$ff
     ldx #3
 init_crc:
@@ -273,7 +292,40 @@ fifo_ready:
     lda #$ae
     jsr COUT
 no_dot:
+    inc chunk_count
+    lda chunk_count
+    and #15
+    bne :+
+    jsr checkpoint
+:
     jmp next_chunk
+generate:
+    PRINT generate_msg
+generate_loop:
+    jsr esc_check
+    lda #$37
+    jsr command
+    bcc :+
+    jmp uncertain
+:
+    cmp #$54
+    beq generated
+    cmp #0
+    beq :+
+    jmp diag_error
+:
+    jsr step_dot
+    jmp generate_loop
+generated:
+    ; CRC32 of 0x480000 bytes: x xor x>>8 xor x>>16 xor x>>24.
+    lda #$38
+    sta crc
+    lda #$86
+    sta crc+1
+    lda #$b2
+    sta crc+2
+    lda #$b9
+    sta crc+3
 finish_upload:
     ; Send CRC32 via transfer-size write registers, then COMMIT.
     lda crc
@@ -301,13 +353,91 @@ finish_upload:
     jsr print_error_byte
     jmp cleanup
 :
+    lda opened
+    beq scan_start
     jsr close_file
-    bcc :+
+    bcc scan_start
     jmp disk_error
+scan_start:
+    PRINT scan_msg
+    lda #0
+    sta step_count
+scan_loop:
+    jsr esc_check
+    lda #$38
+    jsr command
+    bcc :+
+    jmp uncertain
 :
+    cmp #$54
+    beq scan_pass
+    cmp #0
+    beq :+
+    jmp diag_error
+:
+    jsr step_dot
+    jmp scan_loop
+scan_pass:
     PRINT pass_msg
     jsr key
     jmp cleanup
+diag_error:
+    pha
+    PRINT diag_msg
+    pla
+    jsr print_error_byte
+    jmp cleanup
+; checkpoint is called by JSR: unwind the caller frame on error.
+checkpoint:
+    sec
+    lda eof
+    sbc remaining
+    sta MB+8
+    lda eof+1
+    sbc remaining+1
+    sta MB+9
+    lda eof+2
+    sbc remaining+2
+    sta MB+10
+    lda #0
+    sta MB+11
+    lda #$36
+    jsr command
+    bcc check_result
+    pla
+    pla
+    jmp uncertain
+check_result:
+    cmp #0
+    beq check_ok
+    tax
+    pla
+    pla
+    txa
+    jmp diag_error
+check_ok:
+    rts
+esc_check:
+    lda KBD
+    bpl esc_return
+    bit STRB
+    and #$7f
+    cmp #$1b
+    bne esc_return
+    pla
+    pla
+    jmp cleanup
+esc_return:
+    rts
+step_dot:
+    inc step_count
+    lda step_count
+    and #63
+    bne :+
+    lda #$ae
+    jsr COUT
+:
+    rts
 disk_error:
     pha
     PRINT disk_msg
@@ -415,8 +545,8 @@ idle_ready:
     bne command_bad
     clc
     rts
-title: .byte "SMM3 NTP WHOLE FILE STAGING TEST",13,0
-path_msg: .byte "ENTER PRODOS PATH (ANY SLOT): ",0
+title: .byte "SMM3 R3 NTP / SDRAM DIAGNOSTIC",13,0
+path_msg: .byte "PRODOS PATH OR ! FOR DIRECT 4.5M: ",0
 size_msg: .byte "FILE OUTSIDE 9..4.75 MIB RANGE.",13,0
 allocation_msg: .byte "SMM BEGIN RESULT $",0
 loading_msg: .byte "LOADING AND CHECKING SDRAM. ESC ABORTS.",13,0
@@ -427,6 +557,9 @@ mb_msg: .byte "SMM3 MAILBOX NOT AVAILABLE.",13,0
 mem_msg: .byte "PRODOS BUFFER MEMORY NOT AVAILABLE.",13,0
 timeout_msg: .byte "MAILBOX TIMEOUT; LAST COMMAND $",0
 verify_msg: .byte "SMM COMMIT RESULT $",0
+generate_msg: .byte 13,"MCU DIRECT 4.5M TEST. ESC ABORTS.",13,0
+scan_msg: .byte 13,"FULL SDRAM READBACK. ESC ABORTS.",13,0
+diag_msg: .byte 13,"SMM CHECK/SCAN RESULT $",0
 pass_msg: .byte 13,"WHOLE FILE VERIFIED. ALLOCATION HELD.",13,"PRESS KEY TO RELEASE.",13,0
 release_msg: .byte "SDRAM ALLOCATION RELEASED.",13,0
 release_error_msg: .byte "RELEASE NOT ACKED. CHECK MCU/RESET.",13,0
@@ -435,6 +568,9 @@ print_idx:.byte 0
 opened:.byte 0
 owned:.byte 0
 byte_index:.byte 0
+chunk_count:.byte 0
+step_count:.byte 0
+direct_mode:.byte 0
 command_byte:.byte 0
 mli_op:.byte 0
 expected_seq:.byte 0
