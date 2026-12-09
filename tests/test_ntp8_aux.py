@@ -55,10 +55,15 @@ demand=base.run(p,song,keys=(0xc2,0xd9,0xb4,0x8d,0xd9))
 assert demand.events==disk.events and not demand.playback_reads
 assert demand.bank==0 and demand.c3==128
 assert demand.acks==disk.acks and demand.t1_events==demand.acks+1
-assert demand.active_moves>aux.active_moves or demand.active_moves==aux.active_moves
+assert demand.active_moves>0
 assert aux.bank==0 and aux.c3==128
 assert aux.aux[0]==bytearray([17])*65536
-assert aux.aux[1][0x4000:0x4400]==song[26:1050]
+pattern_base=9+song[5]+7*song[6]+song[8]
+for i in range(song[7]):
+    off=0x4000+(i%32)*1024
+    expected=song[pattern_base+i*1024:pattern_base+(i+1)*1024]
+    assert aux.aux[1+i//32][off:off+1024]==expected,(i,pattern_base)
+    assert demand.aux[1+i//32][off:off+1024]==expected
 # A 64 KiB card aliases every selector: reject before any DOC or VIA write.
 bad=base.run(p,song,banks=1,keys=(0xc1,0xd9,0xb4,0x8d))
 assert not bad.writes and not bad.vwrites and bad.aux[0]==bytearray([17])*65536
