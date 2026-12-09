@@ -8,7 +8,7 @@ class StreamMemory(Original):
         super().__init__(program,song,**kw)
         self.args=bytearray(4);self.seq=0;self.rc=0;self.staged=bytearray()
         self.size=0;self.owned=False;self.scanned=False;self.bound=False;self.enabled=False
-        self.commands=[];self.descriptors=[];self.bind_fail=bind_fail
+        self.commands=[];self.descriptors=[];self.active_desc={};self.bind_fail=bind_fail
     def __getitem__(self,a):
         if a==0xc0b0:return ord('M')
         if a==0xc0b1:return ord('B')
@@ -46,14 +46,18 @@ class StreamMemory(Original):
         if a==0xc0ca and v in (0x10,0x20):
             if v==0x10:assert self.bound
             self.enabled=v==0x10;return
+        if a==0xc0c1 and self.enabled and not self.ctrl&64 and self.ptr==0xf1:
+            if not v:self.active_desc.pop(self.reg[0xe7],None)
         if a==0xc0c1 and self.enabled and not self.ctrl&64 and self.ptr==0xf1 and v:
             p=int.from_bytes(self.reg[0xe8:0xeb],'little')
             e=int.from_bytes(self.reg[0xeb:0xee],'little')
             l=int.from_bytes(self.reg[0xee:0xf1],'little')
             assert p<e<=self.size and (v==1 or l+8<=e)
             self.descriptors.append((self.reg[0xe7],p,e,l,v))
+            self.active_desc[self.reg[0xe7]]=v
         if a==0xc0c1 and self.enabled and not self.ctrl&64 and 0xa0<=self.ptr<0xa8 and not v&1:
-            assert self.ptr&1 and self.bound and self.reg[0xc0+self.ptr-0xa0]==9
+            if self.ptr&1:assert self.bound and self.active_desc.get((self.ptr-0xa0)//2) and self.reg[0xc0+self.ptr-0xa0]==9
+            else:assert (self.ptr-0xa0)//2 not in self.active_desc
         super().__setitem__(a,v)
     def dispatch_mli(self):
         if self.enabled:
@@ -64,14 +68,18 @@ class StreamMemory(Original):
 base.Memory=StreamMemory
 program=pathlib.Path(sys.argv[1]).read_bytes()
 song=pathlib.Path(sys.argv[2]).read_bytes()
-m=base.run(program,song)
+m=base.run(program,song,direct=True)
 assert m.commands==[0x39,0x31,0x32,0x38,0x3a,0x3b,0x34],m.commands
-assert not m.owned and not m.bound and not m.enabled and not any(m.wave)
-start=9+1+12+30+1+1024
+assert not m.owned and not m.bound and not m.enabled
+if song[6]==3:assert m.wave[1024:1280]==song[-256:]
+else:assert not any(m.wave)
+start=9+1+12+15*song[6]+1+1024
 length=int.from_bytes(song[23:26],'little')
 # v2 header 9 + title length 1 + 4*3 tracks = 22; type at 22, length at 23
 second=start+length
-assert m.descriptors==[(0,start,second,start,1),(1,second,second+280,second+23,3),(1,second,second+280,second+23,3)],m.descriptors
+expected=[(0,start,second,start,1),(1,second,second+280,second+23,3),(1,second,second+280,second+23,3)]
+if song[6]==3:expected.append((0,start,second,start,1))
+assert m.descriptors==expected,m.descriptors
 assert m.acks>0 and not m.playback_reads
 bad=base.run(program,song,bind_fail=True)
 assert not bad.writes and not bad.vwrites and not bad.owned
