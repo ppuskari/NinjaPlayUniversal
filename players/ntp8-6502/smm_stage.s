@@ -50,6 +50,7 @@ entry:
     beq :+
     jmp no_mailbox
 :
+    ; ProDOS bitmap: 1=protected, 0=available for MLI READ/OPEN.
     lda $BF64
     and #$80
     beq :+
@@ -102,6 +103,8 @@ open_file:
     bne :+
     jmp quit
 :
+    lda #$c8
+    sta mli_op
     jsr MLI
     .byte $c8
     .word open_params
@@ -114,6 +117,8 @@ open_file:
     sta eof_ref
     sta read_ref
     sta close_ref
+    lda #$d1
+    sta mli_op
     jsr MLI
     .byte $d1
     .word eof_params
@@ -157,7 +162,10 @@ size_ok:
 :
     cmp #0
     beq :+
+    pha
     PRINT allocation_msg
+    pla
+    jsr print_error_byte
     jmp cleanup
 :
     lda #1
@@ -187,6 +195,8 @@ partial:
     lda #0
     sta request+1
 read:
+    lda #$ca
+    sta mli_op
     jsr MLI
     .byte $ca
     .word read_params
@@ -285,7 +295,10 @@ finish_upload:
 :
     cmp #0
     beq :+
+    pha
     PRINT verify_msg
+    pla
+    jsr print_error_byte
     jmp cleanup
 :
     jsr close_file
@@ -300,8 +313,9 @@ disk_error:
     PRINT disk_msg
     pla
     jsr $FDDA
-    lda #$8d
-    jsr COUT
+    PRINT op_msg
+    lda mli_op
+    jsr print_error_byte
     jmp cleanup
 no_mailbox:
     PRINT mb_msg
@@ -311,6 +325,8 @@ no_memory:
     jmp quit
 uncertain:
     PRINT timeout_msg
+    lda command_byte
+    jsr print_error_byte
 cleanup:
     lda opened
     beq :+
@@ -336,7 +352,13 @@ quit:
     .byte $65
     .word quit_params
     jmp $FF69
+print_error_byte:
+    jsr $FDDA
+    lda #$8d
+    jmp COUT
 close_file:
+    lda #$cc
+    sta mli_op
     jsr MLI
     .byte $cc
     .word close_params
@@ -396,14 +418,15 @@ idle_ready:
 title: .byte "SMM3 NTP WHOLE FILE STAGING TEST",13,0
 path_msg: .byte "ENTER PRODOS PATH (ANY SLOT): ",0
 size_msg: .byte "FILE OUTSIDE 9..4.75 MIB RANGE.",13,0
-allocation_msg: .byte "ALLOCATION FAILED OR STAGER BUSY.",13,0
+allocation_msg: .byte "SMM BEGIN RESULT $",0
 loading_msg: .byte "LOADING AND CHECKING SDRAM. ESC ABORTS.",13,0
 short_msg: .byte "SHORT PRODOS READ.",13,0
 disk_msg: .byte "PRODOS ERROR $",0
+op_msg: .byte " MLI $",0
 mb_msg: .byte "SMM3 MAILBOX NOT AVAILABLE.",13,0
 mem_msg: .byte "PRODOS BUFFER MEMORY NOT AVAILABLE.",13,0
-timeout_msg: .byte "MAILBOX TIMEOUT. CHECK SMM DIAGNOSTICS.",13,0
-verify_msg: .byte "SDRAM LENGTH/CRC/READBACK FAILED.",13,0
+timeout_msg: .byte "MAILBOX TIMEOUT; LAST COMMAND $",0
+verify_msg: .byte "SMM COMMIT RESULT $",0
 pass_msg: .byte 13,"WHOLE FILE VERIFIED. ALLOCATION HELD.",13,"PRESS KEY TO RELEASE.",13,0
 release_msg: .byte "SDRAM ALLOCATION RELEASED.",13,0
 release_error_msg: .byte "RELEASE NOT ACKED. CHECK MCU/RESET.",13,0
@@ -413,6 +436,7 @@ opened:.byte 0
 owned:.byte 0
 byte_index:.byte 0
 command_byte:.byte 0
+mli_op:.byte 0
 expected_seq:.byte 0
 crc:.res 4,0
 remaining:.res 3,0
