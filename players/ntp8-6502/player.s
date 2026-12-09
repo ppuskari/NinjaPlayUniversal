@@ -43,6 +43,10 @@ choose:
     beq aux_choose
     cmp #'a'
     beq aux_choose
+    cmp #'B'
+    beq aux_demand_choose
+    cmp #'b'
+    beq aux_demand_choose
     cmp #'1'
     bcc choose
     cmp #'8'
@@ -80,7 +84,14 @@ choose:
     cmp #$a3
     beq ready
     jmp no_doc
+aux_demand_choose:
+    lda #0
+    sta aux_prefetch_enabled
+    jmp aux_confirm_mode
 aux_choose:
+    lda #1
+    sta aux_prefetch_enabled
+aux_confirm_mode:
     jsr aux_consent
     jmp choose
 ready:
@@ -748,6 +759,10 @@ stopped:
     PRINT timeout_msg
 :
     PRINT done_msg
+    lda aux_active
+    beq :+
+    jsr aux_report
+:
     jmp quit
 no_timer:
     PRINT busy_msg
@@ -961,6 +976,15 @@ tick_abort:
     sec
     rts
 tick_ready:
+    lda pending
+    cmp #2
+    bcc :+
+    lda aux_active
+    beq :+
+    inc aux_backlog
+    bne :+
+    inc aux_backlog+1
+:
     dec pending
     clc
     rts
@@ -1047,7 +1071,7 @@ pending: .byte 0
 timeout: .byte 0
 cleanup_timeout: .byte 0
 allow_stale: .byte 0
-prompt: .byte 13,"NINJAPLAY M6B-AUX - SLOT 1-7, A=AUX",13,0
+prompt: .byte 13,"NINJAPLAY M6B-AUX - SLOT 1-7",13,"A=AUX PREFETCH, B=AUX DEMAND",13,0
 warning: .byte "SHARED; MB IOSEL + DEVSEL SAME SLOT.",13,"STOPS ALL DOC VOICES; OVERWRITES SAMPLE RAM.",13,"RESERVES CANDIDATE T1. NO OTHER TIMER USER.",13,"Y TO PLAY:",13,0
 left_msg: .byte "LEFT T1 CANDIDATE.",13,0
 right_msg: .byte "RIGHT T1 CANDIDATE.",13,0
@@ -3697,15 +3721,24 @@ aux_select:
     cmp aux_tags
     bne :+
     lda #0
-    jmp aux_selected
+    jmp aux_hit
 :
     cmp aux_tags+1
     bne :+
     lda #1
-    jmp aux_selected
+    jmp aux_hit
 :
     ; Preserve any partially prefetched matching target; otherwise
     ; replace the inactive slot and copy the remaining pages.
+    pha
+    lda aux_current
+    cmp #$ff
+    beq :+
+    inc aux_misses
+    bne :+
+    inc aux_misses+1
+:
+    pla
     cmp aux_target
     beq aux_finish
     jsr aux_schedule
@@ -3715,6 +3748,11 @@ aux_finish:
     cmp #4
     bne aux_finish
     lda aux_slot
+    jmp aux_selected
+aux_hit:
+    inc aux_hits
+    bne aux_selected
+    inc aux_hits+1
 aux_selected:
     sta aux_current
     asl
@@ -3751,6 +3789,8 @@ aux_plan_flow:
     bne aux_next_order
     ldx flow_dest
 aux_plan_order:
+    lda aux_prefetch_enabled
+    beq aux_plan_done
     cpx song+8
     bcs aux_plan_done
     ; Reuse self-modified order-list base from select_pattern.
@@ -3794,6 +3834,10 @@ aux_idle_prefetch:
     tya
     pha
     jsr aux_prefetch_page
+    inc aux_idle_pages
+    bne :+
+    inc aux_idle_pages+1
+:
     pla
     tay
     pla
@@ -3826,6 +3870,38 @@ aux_prefetch_page:
     sta aux_target
 aux_page_done:
     rts
+aux_report:
+    PRINT aux_stats_hits
+    lda aux_hits+1
+    jsr $FDDA
+    lda aux_hits
+    jsr $FDDA
+    PRINT aux_stats_misses
+    lda aux_misses+1
+    jsr $FDDA
+    lda aux_misses
+    jsr $FDDA
+    PRINT aux_stats_pages
+    lda aux_idle_pages+1
+    jsr $FDDA
+    lda aux_idle_pages
+    jsr $FDDA
+    PRINT aux_stats_backlog
+    lda aux_backlog+1
+    jsr $FDDA
+    lda aux_backlog
+    jsr $FDDA
+    lda #$8D
+    jmp COUT
+aux_stats_hits: .byte "AUX HITS=$",0
+aux_stats_misses: .byte " MISS=$",0
+aux_stats_pages: .byte 13,"PREFETCH PAGES=$",0
+aux_stats_backlog: .byte " BACKLOG=$",0
+aux_hits:.word 0
+aux_misses:.word 0
+aux_idle_pages:.word 0
+aux_backlog:.word 0
+aux_prefetch_enabled:.byte 0
 aux_warn: .byte 13,"IIE ONLY. BANK ZERO AT ENTRY; NO AUX RAMDISKS.",13,"BANKS 1-8 MAY BE OVERWRITTEN. Y TO ENABLE: ",0
 aux_ok_msg: .byte 13,"AUX SELECTED. NOW CHOOSE SLOT 1-7.",13,0
 aux_disk_msg: .byte 13,"AUX NOT ENABLED. DISK CACHE SELECTED.",13,0
