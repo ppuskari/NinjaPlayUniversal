@@ -45,9 +45,10 @@ jobs:
       - run: python tests/test_ntp8_effects.py build-6502/NTP8.SYSTEM build-6502/V2PAIR.NTP build-6502/native-trace
       - run: python players/ntp8-6502/make_cache_fixture.py build-6502
       - run: python tests/test_ntp8_effects.py build-6502/NTP8.SYSTEM build-6502/CACHE.NTP build-6502/native-trace
+      - run: python tests/test_ntp8_aux.py build-6502/NTP8.SYSTEM build-6502/CACHE.NTP
       - uses: actions/upload-artifact@v4
         with:
-          name: NTP8-M6B
+          name: NTP8-M6B-AUX-A1
           path: |
             build-6502/NTP8.SYSTEM
             build-6502/song.ntp
