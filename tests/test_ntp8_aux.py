@@ -50,6 +50,12 @@ assert aux.events==disk.events
 assert aux.acks==disk.acks and aux.t1_events==aux.acks+1,(aux.acks,disk.acks,aux.t1_events)
 assert len(aux.pattern_reads)==65 and not aux.playback_reads
 assert aux.active_moves>0 and aux.max_move==256
+# Demand-only control has no prefetch, but still no file access during playback.
+demand=base.run(p,song,keys=(0xc2,0xd9,0xb4,0x8d,0xd9))
+assert demand.events==disk.events and not demand.playback_reads
+assert demand.bank==0 and demand.c3==128
+assert demand.acks==disk.acks and demand.t1_events==demand.acks+1
+assert demand.active_moves>aux.active_moves or demand.active_moves==aux.active_moves
 assert aux.bank==0 and aux.c3==128
 assert aux.aux[0]==bytearray([17])*65536
 assert aux.aux[1][0x4000:0x4400]==song[26:1050]
