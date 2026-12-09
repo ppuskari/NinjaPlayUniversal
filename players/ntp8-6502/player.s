@@ -3328,7 +3328,9 @@ next_norm_inst:
     inc norm_index
     lda norm_index
     cmp song+6
-    bne norm_inst
+    beq :+
+    jmp norm_inst
+:
     lda #0
     sta song+4
     clc
@@ -4049,6 +4051,7 @@ aux_work_pattern:.byte 0
 ; is staged and CRC verified once before playback. No MCU audio rendering.
 SMB=$C0B0
 stream_validate_inst:
+    sty upload_inst
     stx header_offset
     lda inst_kind,y
     cmp #8
