@@ -201,10 +201,6 @@ stream_alloc:
     PRINT bad_read
     jmp stop
 upload:
-    lda stream_required
-    beq :+
-    jmp stream_upload_done
-:
     ldx slot_offset
     txa
     ora #$81
@@ -227,6 +223,19 @@ upload_begin:
     sta upload_inst
 upload_page:
     ldy upload_inst
+    lda stream_required
+    beq upload_resident
+    lda inst_kind,y
+    and #8
+    beq :+
+    jmp next_upload_inst
+:
+    jsr stream_seek_sample
+    bcc :+
+    jmp upload_failed
+:
+    ldy upload_inst
+upload_resident:
     lda inst_page,y
     sta upload_dest
     lda inst_len_hi,y
@@ -343,17 +352,12 @@ assist_ready:
     lda direct_verify
     beq no_verify_msg
     PRINT verified_msg
-    jmp upload_done
+    jmp stream_enable_after_upload
 no_verify_msg:
     PRINT legacy_msg
-stream_upload_done:
+stream_enable_after_upload:
     lda stream_required
     beq upload_done
-    jsr close_file
-    bcc :+
-    jmp upload_failed
-:
-    jsr reserve_memory
     ldx slot_offset
     lda #$10
     sta GLU+$0a,x
@@ -581,9 +585,24 @@ start_note:
     jsr write_freq
 restart_voice:
     lda stream_required
+    beq restart_resident
+    ldx track
+    lda sounding,x
+    tax
+    lda inst_kind,x
+    and #8
     beq :+
     jmp stream_restart
 :
+    ; Disarm the old odd-voice descriptor before a resident note can
+    ; accidentally match the streamed RTS/control combination.
+    ldy #$e7
+    lda track
+    jsr doc_write
+    ldy #$f1
+    lda #0
+    jsr doc_write
+restart_resident:
     lda osc
     clc
     adc #$80
@@ -2337,27 +2356,23 @@ capability_ok:
     ; Stream-only songs use verified whole-file SDRAM staging after consent.
     lda stream_required
     beq :+
-    ldx #3
-stream_pair_check:
-    lda track_pair,x
-    beq stream_pair_bad
-    dex
-    bpl stream_pair_check
     lda cache_mode
-    beq stream_validated
+    beq :+
     lda aux_active
-    bne stream_validated
-stream_pair_bad:
+    bne :+
     jmp close_format
-stream_validated:
-    PRINT loaded_msg
-    clc
-    rts
 :
-    ; First pass checks every sample before any DOC or VIA write.
+    ; Validate resident sample bytes; stream sample bounds were checked
+    ; by the header parser. Loop data is checked before staging as well.
     jsr validate_sample_stream
     bcc :+
     jmp close_format
+:
+    lda stream_required
+    beq :+
+    PRINT loaded_msg
+    clc
+    rts
 :
     jsr MLI
     .byte $ce
@@ -2523,7 +2538,7 @@ validate_inst:
     sta inst_partner,y
     lda song+13,x
     sta inst_kind,y
-    lda stream_required
+    and #8
     beq :+
     jsr stream_validate_inst
     bcc stream_inst_next
@@ -2674,6 +2689,9 @@ payload_partial:
     dey
 check_duplicate:
     beq unique_page
+    lda inst_kind,y
+    and #8
+    bne next_overlap
     lda inst_mask,y
     cmp inst_page,x
     bcc next_overlap
@@ -3132,6 +3150,23 @@ validate_sample_stream:
     sta upload_inst
 validate_stream_inst:
     ldy upload_inst
+    lda stream_required
+    beq validate_resident_sample
+    lda inst_kind,y
+    and #8
+    beq :+
+    jsr stream_validate_wave
+    bcc validate_skip_stream
+    jmp stream_invalid
+validate_skip_stream:
+    jmp next_stream_inst
+:
+    jsr stream_seek_sample
+    bcc :+
+    jmp stream_invalid
+:
+    ldy upload_inst
+validate_resident_sample:
     lda inst_len_hi,y
     sta pages_left
     lda inst_len_lo,y
@@ -4095,6 +4130,12 @@ stream_extent:
     lda file_total+2
     sta stream_pos_hi,y
     lda inst_kind,y
+    and #8
+    bne :+
+    clc
+    rts
+:
+    lda inst_kind,y
     cmp #9
     beq se_loop
     lda #0
@@ -4166,6 +4207,70 @@ se_absolute:
     clc
     rts
 se_bad:
+    sec
+    rts
+
+; Set absolute file mark to this instrument, sync software file position.
+stream_seek_sample:
+    ldy upload_inst
+    lda stream_pos_lo,y
+    sta mark_pos
+    sta file_pos
+    lda stream_pos_mid,y
+    sta mark_pos+1
+    sta file_pos+1
+    lda stream_pos_hi,y
+    sta mark_pos+2
+    sta file_pos+2
+    jsr MLI
+    .byte $ce
+    .word mark_params
+    rts
+; Type9 has no zero stop markers through its declared loop end. Type8
+; preserves native one-shot zero semantics. Validate before any DOC write.
+stream_validate_wave:
+    lda inst_kind,y
+    cmp #9
+    beq :+
+    clc
+    rts
+:
+    jsr stream_seek_sample
+    bcs svw_bad
+svw_next:
+    ldy upload_inst
+    sec
+    lda stream_end_lo,y
+    sbc file_pos
+    sta chunk_limit
+    lda stream_end_mid,y
+    sbc file_pos+1
+    sta ss_left_mid
+    lda stream_end_hi,y
+    sbc file_pos+2
+    ora ss_left_mid
+    bne svw_full
+    lda chunk_limit
+    beq svw_ok
+    bne svw_read
+svw_full:
+    lda #0
+    sta chunk_limit
+svw_read:
+    jsr read_chunk
+    bcs svw_bad
+    ldy #0
+svw_byte:
+    lda STAGE,y
+    beq svw_bad
+    iny
+    cpy chunk_limit
+    bne svw_byte
+    jmp svw_next
+svw_ok:
+    clc
+    rts
+svw_bad:
     sec
     rts
 
