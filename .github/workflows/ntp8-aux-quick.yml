@@ -19,6 +19,7 @@ jobs:
       - run: python players/ntp8-6502/make_stream_fixture.py build-aux
       - run: python tests/test_ntp8_stream.py build-aux/NTP8.SYSTEM build-aux/STREAM.SMALL.NTP
       - run: python tests/test_ntp8_stream.py build-aux/NTP8.SYSTEM build-aux/STREAM.NTP
+      - run: python tests/test_ntp8_stream.py build-aux/NTP8.SYSTEM build-aux/STREAM.MIX.NTP
       - uses: actions/upload-artifact@v4
         with:
           name: NTP8-M6C-STREAM-A1
@@ -28,4 +29,5 @@ jobs:
             build-aux/CACHE.NTP
             build-aux/STREAM.NTP
             build-aux/STREAM.SMALL.NTP
+            build-aux/STREAM.MIX.NTP
           if-no-files-found: error
