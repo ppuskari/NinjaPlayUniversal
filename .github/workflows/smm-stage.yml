@@ -15,10 +15,13 @@ jobs:
       - run: python -m pip install py65==1.2.0
       - run: python players/ntp8-6502/build_smm_stage.py build-stage
       - run: python tests/test_smm_stage_6502.py build-stage/NTP.STAGE.SYSTEM
+      - run: python tests/test_aux_test_6502.py build-stage/AUXTEST.SYSTEM
       - uses: actions/upload-artifact@v4
         with:
           name: NTP-SMM3-STAGE
           path: |
             build-stage/NTP.STAGE.SYSTEM
             build-stage/smm.map
+            build-stage/AUXTEST.SYSTEM
+            build-stage/aux.map
           if-no-files-found: error
