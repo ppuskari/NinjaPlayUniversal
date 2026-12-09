@@ -11,3 +11,6 @@ for i in range(256):
 (out/"smm.cfg").write_text('MEMORY { RAM: start=$2000,size=$4000,file=%O; }\nSEGMENTS { CODE: load=RAM,type=rw; }\n')
 subprocess.run(["ca65","-I",str(out),str(src/"smm_stage.s"),"-o",str(out/"smm.o")],check=True)
 subprocess.run(["ld65","-C",str(out/"smm.cfg"),str(out/"smm.o"),"-o",str(out/"NTP.STAGE.SYSTEM"),"-m",str(out/"smm.map")],check=True)
+
+subprocess.run(["ca65",str(src/"aux_test.s"),"-o",str(out/"aux.o")],check=True)
+subprocess.run(["ld65","-C",str(out/"smm.cfg"),str(out/"aux.o"),"-o",str(out/"AUXTEST.SYSTEM"),"-m",str(out/"aux.map")],check=True)
