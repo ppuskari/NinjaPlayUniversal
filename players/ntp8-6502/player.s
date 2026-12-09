@@ -39,6 +39,10 @@ choose:
     bne :+
     jmp quit
 :
+    cmp #'A'
+    beq aux_choose
+    cmp #'a'
+    beq aux_choose
     cmp #'1'
     bcc choose
     cmp #'8'
@@ -76,6 +80,9 @@ choose:
     cmp #$a3
     beq ready
     jmp no_doc
+aux_choose:
+    jsr aux_consent
+    jmp choose
 ready:
     jsr load_song
     bcc :+
@@ -283,7 +290,10 @@ upload_chunk_jump:
     jmp upload_chunk
 all_uploaded:
     lda cache_mode
-    bne keep_open
+    beq close_before_play
+    lda aux_active
+    beq keep_open
+close_before_play:
     jsr close_file
     bcc :+
     jmp upload_failed
@@ -613,6 +623,9 @@ wait_row:
     sta arp_phase
     lda speed
     sta ticks_left
+    lda aux_active
+    beq wait_tick
+    jsr aux_plan_flow
 wait_tick:
     jsr wait_one_tick
     bcc :+
@@ -932,6 +945,12 @@ tick_poll:
 tick_test:
     lda pending
     bne tick_ready
+    lda aux_active
+    beq :+
+    jsr aux_idle_prefetch
+    lda pending
+    bne tick_ready
+:
     dey
     bne tick_poll
     dex
@@ -1028,7 +1047,7 @@ pending: .byte 0
 timeout: .byte 0
 cleanup_timeout: .byte 0
 allow_stale: .byte 0
-prompt: .byte 13,"NINJAPLAY M6B - MB/DOC SLOT 1-7?",13,0
+prompt: .byte 13,"NINJAPLAY M6B-AUX - SLOT 1-7, A=AUX",13,0
 warning: .byte "SHARED; MB IOSEL + DEVSEL SAME SLOT.",13,"STOPS ALL DOC VOICES; OVERWRITES SAMPLE RAM.",13,"RESERVES CANDIDATE T1. NO OTHER TIMER USER.",13,"Y TO PLAY:",13,0
 left_msg: .byte "LEFT T1 CANDIDATE.",13,0
 right_msg: .byte "RIGHT T1 CANDIDATE.",13,0
@@ -2326,6 +2345,8 @@ mark_bitmap:
     bpl mark_bitmap
     lda cache_mode
     beq all_reserved
+    lda aux_active
+    bne all_reserved
     ; $AC00-$AFFF is the only MLI read destination during playback.
     ; All 16 cache slots and normalized header remain protected.
     lda #$f0
@@ -2649,6 +2670,14 @@ order_read:
     bne order_check
     lda cache_mode
     beq validate_resident_cells
+    lda aux_requested
+    beq :+
+    jsr aux_prepare
+    bcc :+
+    PRINT aux_failed_msg
+    sec
+    rts
+:
     jmp validate_cached_score
 validate_resident_cells:
     lda #0
@@ -3217,6 +3246,12 @@ validate_next_pattern:
     bcs cache_bad
     jsr validate_pattern_stage
     bcs cache_bad
+    lda aux_active
+    beq :+
+    jsr aux_save_pattern
+    bcs cache_bad
+    jmp skip_warm
+:
     lda cache_pattern
     cmp #16
     bcs skip_warm
@@ -3283,6 +3318,10 @@ cache_store:
     rts
 cache_select:
     sta cache_pattern
+    ldx aux_active
+    beq :+
+    jmp aux_select
+:
     and #15
     tax
     lda cache_tag,x
@@ -3358,3 +3397,459 @@ cache_dest_hi: .byte 0
 pattern_file_base: .byte 0,0,0
 cache_tag: .res 16,$ff
 cache_error_msg: .byte "PATTERN CACHE READ FAILED.",13,0
+
+; M6B-AUX A1: explicit ownership of banks 1..ceil(patterns/32).
+; Each bank uses $4000..$BFFF (32 x 1KiB). Main buffers $6400,$6800.
+; ROM AUXMOVE, 256B at a time. Restore bank zero, ROM switch, ZP and
+; interrupt flag on every transfer. No MLI inside playback/cache miss.
+aux_consent:
+    lda #0
+    sta aux_requested
+    PRINT aux_warn
+    jsr key
+    and #$df
+    cmp #'Y'
+    bne aux_decline
+    ; ProDOS identifies IIe/IIgs family; ROM identity excludes IIgs.
+    lda $BF98
+    and #$F8
+    cmp #$B0
+    bne aux_decline
+    sec
+    jsr $FE1F
+    bcc aux_decline
+    lda $FBB3
+    cmp #$06
+    bne aux_decline
+    lda $FBC0
+    cmp #$EA
+    beq aux_machine_ok
+    cmp #$E0
+    bne aux_decline
+    lda $FBDD
+    cmp #$02
+    beq aux_decline
+aux_machine_ok:
+    lda $C013
+    ora $C014
+    ora $C016
+    bmi aux_decline
+    lda #1
+    sta aux_requested
+    PRINT aux_ok_msg
+    rts
+aux_decline:
+    PRINT aux_disk_msg
+    rts
+aux_prepare:
+    ; Number of nonzero banks needed (1..8).
+    lda song+7
+    sec
+    sbc #1
+    lsr
+    lsr
+    lsr
+    lsr
+    lsr
+    clc
+    adc #1
+    sta aux_banks
+    ; Probe one byte in each required bank plus bank zero. Save first,
+    ; write unique IDs in nonzero banks, verify bank zero and all IDs,
+    ; restore and recheck each byte even on alias failure.
+    lda #0
+    sta aux_probe_bank
+    sta aux_probe_fail
+aux_probe_save:
+    jsr aux_probe_read
+    ldx aux_probe_bank
+    lda aux_probe_byte
+    sta aux_saved,x
+    jsr aux_probe_next
+    bcc aux_probe_save
+    lda #1
+    sta aux_probe_bank
+aux_probe_mark:
+    lda aux_probe_bank
+    eor aux_saved
+    sta aux_probe_byte
+    jsr aux_probe_write
+    jsr aux_probe_next
+    bcc aux_probe_mark
+    lda #0
+    sta aux_probe_bank
+aux_probe_check:
+    jsr aux_probe_read
+    lda aux_probe_bank
+    eor aux_saved
+    cmp aux_probe_byte
+    beq :+
+    inc aux_probe_fail
+:
+    jsr aux_probe_next
+    bcc aux_probe_check
+    lda #0
+    sta aux_probe_bank
+aux_probe_restore:
+    ldx aux_probe_bank
+    lda aux_saved,x
+    sta aux_probe_byte
+    jsr aux_probe_write
+    jsr aux_probe_next
+    bcc aux_probe_restore
+    lda #0
+    sta aux_probe_bank
+aux_probe_verify:
+    jsr aux_probe_read
+    ldx aux_probe_bank
+    lda aux_saved,x
+    cmp aux_probe_byte
+    beq :+
+    inc aux_probe_fail
+:
+    jsr aux_probe_next
+    bcc aux_probe_verify
+    lda aux_probe_fail
+    beq :+
+    sec
+    rts
+:
+    lda #1
+    sta aux_active
+    lda #$ff
+    sta aux_current
+    sta aux_tags
+    sta aux_tags+1
+    sta aux_target
+    lda #0
+    sta aux_page
+    PRINT aux_load_msg
+    clc
+    rts
+aux_probe_next:
+    inc aux_probe_bank
+    lda aux_probe_bank
+    cmp aux_banks
+    beq aux_probe_more
+    bcc aux_probe_more
+    sec
+    rts
+aux_probe_more:
+    clc
+    rts
+aux_probe_read:
+    lda #0
+    sta aux_dir
+    jmp aux_probe_move
+aux_probe_write:
+    lda #1
+    sta aux_dir
+aux_probe_move:
+    lda aux_probe_bank
+    sta aux_bank
+    lda #<aux_probe_byte
+    sta aux_main_lo
+    lda #>aux_probe_byte
+    sta aux_main_hi
+    lda #0
+    sta aux_off
+    sta aux_len
+    lda #$40
+    sta aux_addr_hi
+    jmp aux_move
+; Given aux_work_pattern and aux_page, resolve 32 patterns/bank.
+aux_address:
+    lda aux_work_pattern
+    lsr
+    lsr
+    lsr
+    lsr
+    lsr
+    clc
+    adc #1
+    sta aux_bank
+    lda aux_work_pattern
+    and #31
+    asl
+    asl
+    clc
+    adc #$40
+    clc
+    adc aux_page
+    sta aux_addr_hi
+    lda #0
+    sta aux_off
+    sta aux_main_lo
+    lda #$ff
+    sta aux_len
+    rts
+aux_save_pattern:
+    lda cache_pattern
+    sta aux_work_pattern
+    lda #0
+    sta aux_page
+aux_save_loop:
+    jsr aux_address
+    lda aux_page
+    clc
+    adc #>PATSTAGE
+    sta aux_main_hi
+    lda #1
+    sta aux_dir
+    jsr aux_move
+    ; Verify each page from auxiliary into unused cache area before
+    ; accepting it. Original validated PATSTAGE stays intact.
+    lda #>PATCACHE
+    sta aux_main_hi
+    lda #0
+    sta aux_dir
+    jsr aux_move
+    lda aux_page
+    clc
+    adc #>PATSTAGE
+    sta aux_compare+2
+    ldy #0
+aux_verify_page:
+aux_compare:
+    lda PATSTAGE,y
+    cmp PATCACHE,y
+    bne aux_save_bad
+    iny
+    bne aux_verify_page
+    inc aux_page
+    lda aux_page
+    cmp #4
+    bne aux_save_loop
+    clc
+    rts
+aux_save_bad:
+    sec
+    rts
+; Physical transfer. aux_len is inclusive last offset (0 or 255).
+; No IRQ while ROM may switch auxiliary/main reads; save ROM scratch.
+aux_move:
+    php
+    sei
+    ldx #7
+aux_zp_save:
+    lda $3c,x
+    sta aux_zp,x
+    dex
+    bpl aux_zp_save
+    lda $C017
+    sta aux_c3
+    sta $C00A
+    lda aux_bank
+    sta $C073
+    lda aux_dir
+    bne aux_to_ram
+    lda aux_off
+    sta $3c
+    clc
+    adc aux_len
+    sta $3e
+    lda aux_addr_hi
+    sta $3d
+    adc #0
+    sta $3f
+    lda aux_main_lo
+    sta $42
+    lda aux_main_hi
+    sta $43
+    clc
+    jsr $C311
+    jmp aux_move_done
+aux_to_ram:
+    lda aux_main_lo
+    sta $3c
+    clc
+    adc aux_len
+    sta $3e
+    lda aux_main_hi
+    sta $3d
+    adc #0
+    sta $3f
+    lda aux_off
+    sta $42
+    lda aux_addr_hi
+    sta $43
+    sec
+    jsr $C311
+aux_move_done:
+    lda #0
+    sta $C073
+    lda aux_c3
+    bpl :+
+    sta $C00B
+:
+    ldx #7
+aux_zp_restore:
+    lda aux_zp,x
+    sta $3c,x
+    dex
+    bpl aux_zp_restore
+    plp
+    rts
+; Current and prefetched patterns are separate 1KiB main buffers.
+; Only the foreground copies pages. No MLI after initial sample upload.
+aux_select:
+    lda cache_pattern
+    cmp aux_tags
+    bne :+
+    lda #0
+    jmp aux_selected
+:
+    cmp aux_tags+1
+    bne :+
+    lda #1
+    jmp aux_selected
+:
+    ; Preserve any partially prefetched matching target; otherwise
+    ; replace the inactive slot and copy the remaining pages.
+    cmp aux_target
+    beq aux_finish
+    jsr aux_schedule
+aux_finish:
+    jsr aux_prefetch_page
+    lda aux_page
+    cmp #4
+    bne aux_finish
+    lda aux_slot
+aux_selected:
+    sta aux_current
+    asl
+    asl
+    clc
+    adc #>PATCACHE
+    sta cache_dest_hi
+    ; Row pointer identical to original cache path.
+    lda row_count
+    asl
+    asl
+    asl
+    asl
+    sta read_cell+1
+    lda row_count
+    lsr
+    lsr
+    lsr
+    lsr
+    clc
+    adc cache_dest_hi
+    sta read_cell+2
+    ; Default prefetch is next order; update when Bxx/Dxx is decoded.
+    jsr aux_next_order
+    clc
+    rts
+aux_next_order:
+    ldx order_index
+    inx
+    jmp aux_plan_order
+aux_plan_flow:
+    lda flow_kind
+    cmp #1
+    bne aux_next_order
+    ldx flow_dest
+aux_plan_order:
+    cpx song+8
+    bcs aux_plan_done
+    ; Reuse self-modified order-list base from select_pattern.
+    lda select_order_read+1
+    sta aux_order_read+1
+    lda select_order_read+2
+    sta aux_order_read+2
+aux_order_read:
+    lda song,x
+    cmp aux_tags
+    beq aux_plan_done
+    cmp aux_tags+1
+    beq aux_plan_done
+    cmp aux_target
+    beq aux_plan_done
+    jsr aux_schedule
+aux_plan_done:
+    rts
+aux_schedule:
+    sta aux_target
+    lda aux_current
+    and #1
+    eor #1
+    sta aux_slot
+    tax
+    lda #$ff
+    sta aux_tags,x
+    lda #0
+    sta aux_page
+    rts
+aux_idle_prefetch:
+    lda aux_target
+    cmp #$ff
+    beq aux_idle_done
+    lda aux_page
+    cmp #4
+    bcs aux_idle_done
+    ; Preserve wait_one_tick's timeout counters.
+    txa
+    pha
+    tya
+    pha
+    jsr aux_prefetch_page
+    pla
+    tay
+    pla
+    tax
+aux_idle_done:
+    rts
+aux_prefetch_page:
+    lda aux_target
+    sta aux_work_pattern
+    jsr aux_address
+    lda aux_slot
+    asl
+    asl
+    clc
+    adc #>PATCACHE
+    clc
+    adc aux_page
+    sta aux_main_hi
+    lda #0
+    sta aux_dir
+    jsr aux_move
+    inc aux_page
+    lda aux_page
+    cmp #4
+    bne aux_page_done
+    ldx aux_slot
+    lda aux_target
+    sta aux_tags,x
+    lda #$ff
+    sta aux_target
+aux_page_done:
+    rts
+aux_warn: .byte 13,"IIE ONLY. BANK ZERO AT ENTRY; NO AUX RAMDISKS.",13,"BANKS 1-8 MAY BE OVERWRITTEN. Y TO ENABLE: ",0
+aux_ok_msg: .byte 13,"AUX SELECTED. NOW CHOOSE SLOT 1-7.",13,0
+aux_disk_msg: .byte 13,"AUX NOT ENABLED. DISK CACHE SELECTED.",13,0
+aux_failed_msg: .byte "AUX BANK PROBE FAILED; USE DISK MODE.",13,0
+aux_load_msg: .byte "PRELOADING AND VERIFYING AUX PATTERNS.",13,0
+aux_requested:.byte 0
+aux_active:.byte 0
+aux_banks:.byte 0
+aux_probe_bank:.byte 0
+aux_probe_fail:.byte 0
+aux_probe_byte:.byte 0
+aux_saved:.res 9,0
+aux_bank:.byte 0
+aux_addr_hi:.byte 0
+aux_off:.byte 0
+aux_main_lo:.byte 0
+aux_main_hi:.byte 0
+aux_len:.byte 0
+aux_dir:.byte 0
+aux_c3:.byte 0
+aux_zp:.res 8,0
+aux_current:.byte $ff
+aux_tags:.byte $ff,$ff
+aux_target:.byte $ff
+aux_slot:.byte 0
+aux_page:.byte 0
+aux_work_pattern:.byte 0
