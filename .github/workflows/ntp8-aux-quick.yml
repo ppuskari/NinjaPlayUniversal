@@ -1,0 +1,26 @@
+name: AUX player focused hardware-model checks
+on:
+  push:
+    branches: ['petar/m6-b-aux-cache-a1']
+  workflow_dispatch:
+jobs:
+  aux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: sudo apt-get update && sudo apt-get install -y cc65
+      - run: python -m pip install py65==1.2.0
+      - run: python players/ntp8-6502/build.py --out build-aux
+      - run: python players/ntp8-6502/make_cache_fixture.py build-aux
+      - run: python tests/test_ntp8_aux.py build-aux/NTP8.SYSTEM build-aux/CACHE.NTP
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NTP8-AUX-A2
+          path: |
+            build-aux/NTP8.SYSTEM
+            build-aux/player.map
+            build-aux/CACHE.NTP
+          if-no-files-found: error
