@@ -8,10 +8,10 @@ KBD = $C000
 KBDSTRB = $C010
 MLI = $BF00
 GLU = $C080
-song = $6000
+song = $6800
 STAGE = $AF00
 PATSTAGE = $AC00
-PATCACHE = $6400
+PATCACHE = $6c00
 IOBUF = $B000
 .macro PRINT msg
     .local loop, done
@@ -162,6 +162,18 @@ start:
     bcc :+
     jmp no_timer
 :
+    lda stream_required
+    beq stream_alloc
+    jsr stream_stage_file
+    bcc :+
+    PRINT stream_error_msg
+    jmp quit
+:
+    ldx via_side
+    jsr probe_timer
+    bcc stream_alloc
+    jmp no_timer
+stream_alloc:
     jsr MLI
     .byte $40
     .word alloc_params
@@ -189,6 +201,10 @@ start:
     PRINT bad_read
     jmp stop
 upload:
+    lda stream_required
+    beq :+
+    jmp stream_upload_done
+:
     ldx slot_offset
     txa
     ora #$81
@@ -330,6 +346,23 @@ assist_ready:
     jmp upload_done
 no_verify_msg:
     PRINT legacy_msg
+stream_upload_done:
+    lda stream_required
+    beq upload_done
+    jsr close_file
+    bcc :+
+    jmp upload_failed
+:
+    jsr reserve_memory
+    ldx slot_offset
+    lda #$10
+    sta GLU+$0a,x
+    lda GLU+9,x
+    and #$40
+    bne :+
+    jmp upload_failed
+:
+    PRINT stream_ready_msg
 upload_done:
     ldx slot_offset
     lda #$05
@@ -547,6 +580,10 @@ start_note:
     jsr note_period
     jsr write_freq
 restart_voice:
+    lda stream_required
+    beq :+
+    jmp stream_restart
+:
     lda osc
     clc
     adc #$80
@@ -620,6 +657,10 @@ next_track:
 long_skip_7:
     jmp track_loop
 finish_row:
+    lda stream_fault
+    beq :+
+    jmp stop
+:
     lda row_tempo
     beq no_tempo_change
     jsr change_tempo
@@ -638,6 +679,10 @@ wait_row:
     beq wait_tick
     jsr aux_plan_flow
 wait_tick:
+    lda stream_fault
+    beq :+
+    jmp stop
+:
     jsr wait_one_tick
     bcc :+
     jmp stop
@@ -739,6 +784,12 @@ stop:
     lda #0
     sta assist_active
 assist_disabled:
+    lda stream_required
+    beq :+
+    ldx slot_offset
+    lda #$20
+    sta GLU+$0a,x
+:
     lda allocated
     beq stopped
     jsr MLI
@@ -773,6 +824,7 @@ alloc_failed:
 no_doc:
     PRINT missing
 quit:
+    jsr stream_cleanup
     lda file_open
     beq :+
     jsr close_file
@@ -2152,7 +2204,7 @@ init_pairs:
     bne :+
     jmp score_invalid
 :
-    cmp #20
+    cmp #17
     bcc :+
     lda #1
     sta cache_mode
@@ -2187,7 +2239,7 @@ init_pairs:
     sta score_hi
 header_size_ready:
     lda score_hi
-    cmp #$4f
+    cmp #$47
     bcc :+
     jmp score_invalid
 :
@@ -2282,6 +2334,26 @@ capability_missing:
     sec
     rts
 capability_ok:
+    ; Stream-only songs use verified whole-file SDRAM staging after consent.
+    lda stream_required
+    beq :+
+    ldx #3
+stream_pair_check:
+    lda track_pair,x
+    beq stream_pair_bad
+    dex
+    bpl stream_pair_check
+    lda cache_mode
+    beq stream_validated
+    lda aux_active
+    bne stream_validated
+stream_pair_bad:
+    jmp close_format
+stream_validated:
+    PRINT loaded_msg
+    clc
+    rts
+:
     ; First pass checks every sample before any DOC or VIA write.
     jsr validate_sample_stream
     bcc :+
@@ -2451,6 +2523,15 @@ validate_inst:
     sta inst_partner,y
     lda song+13,x
     sta inst_kind,y
+    lda stream_required
+    beq :+
+    jsr stream_validate_inst
+    bcc stream_inst_next
+    jmp invalid
+stream_inst_next:
+    jmp unique_page
+:
+    lda inst_kind,y
     beq one_shot
     cmp #4
     beq one_shot
@@ -2657,6 +2738,12 @@ extent_check:
     sta file_total+2
     ldy #1
 sum_samples:
+    lda stream_required
+    beq :+
+    jsr stream_extent
+    bcc :+
+    jmp invalid
+:
     clc
     lda file_total
     adc inst_len_lo,y
@@ -2665,7 +2752,10 @@ sum_samples:
     adc inst_len_hi,y
     sta file_total+1
     lda file_total+2
-    adc #0
+    adc stream_len_hi,y
+    bcc :+
+    jmp invalid
+:
     sta file_total+2
     cpy song+6
     beq sum_done
@@ -2743,6 +2833,13 @@ cell_pair_ok:
     jsr get_byte
     sta effect
     jsr get_byte
+    ldx effect
+    cpx #9
+    bne :+
+    ldx stream_required
+    beq :+
+    jmp invalid
+:
     ldx effect
     bne long_skip_50
     jmp arpeggio_check
@@ -3172,17 +3269,35 @@ norm_inst:
 :
     lda STAGE
     cmp #8
+    bcc norm_resident
+    cmp #10
     bcc :+
+    jmp norm_error_near
+:
     lda #1
     sta stream_required
-    beq :+
-    jmp norm_error_near
-:
-:
+    ldy norm_index
+    iny
     lda STAGE+3
-    beq :+
+    sta stream_len_hi,y
+    lda STAGE+4
+    sta stream_loop_lo,y
+    lda STAGE+5
+    sta stream_loop_mid,y
+    lda STAGE+6
+    sta stream_loop_hi,y
+    lda STAGE+7
+    sta stream_end_lo,y
+    lda STAGE+8
+    sta stream_end_mid,y
+    lda STAGE+9
+    sta stream_end_hi,y
+    jmp norm_copy
+norm_resident:
+    lda STAGE+3
+    beq norm_copy
     jmp norm_error_near
-:
+norm_copy:
     ldx norm_dest
     lda STAGE
     sta song,x
@@ -3929,3 +4044,502 @@ aux_target:.byte $ff
 aux_slot:.byte 0
 aux_page:.byte 0
 aux_work_pattern:.byte 0
+
+; M6C A1: streamed-only type 8/9, four canonical pairs. The source file
+; is staged and CRC verified once before playback. No MCU audio rendering.
+SMB=$C0B0
+stream_validate_inst:
+    stx header_offset
+    lda inst_kind,y
+    cmp #8
+    beq sv_kind
+    cmp #9
+    bne sv_bad
+sv_kind:
+    tya
+    sta inst_partner,y
+    lda song+14,x
+    sta inst_len_lo,y
+    lda song+15,x
+    sta inst_len_hi,y
+    ora inst_len_lo,y
+    ora stream_len_hi,y
+    beq sv_bad
+    lda song+16,x
+    cmp #65
+    bcs sv_bad
+    sta inst_vol,y
+    lda song+17,x
+    and #$f0
+    bne sv_bad
+    lda song+17,x
+    sta inst_fine,y
+    lda #9
+    sta inst_rts,y
+    clc
+    rts
+sv_bad:
+    sec
+    rts
+
+; Convert relative loop metadata into file offsets; check overflow and
+; repeat end <= sample length. File_total is the sample start.
+stream_extent:
+    lda file_total
+    sta stream_pos_lo,y
+    lda file_total+1
+    sta stream_pos_mid,y
+    lda file_total+2
+    sta stream_pos_hi,y
+    lda inst_kind,y
+    cmp #9
+    beq se_loop
+    lda #0
+    sta stream_loop_lo,y
+    sta stream_loop_mid,y
+    sta stream_loop_hi,y
+    lda inst_len_lo,y
+    sta stream_end_lo,y
+    lda inst_len_hi,y
+    sta stream_end_mid,y
+    lda stream_len_hi,y
+    sta stream_end_hi,y
+    jmp se_absolute
+se_loop:
+    lda stream_end_hi,y
+    ora stream_end_mid,y
+    bne se_length_ok
+    lda stream_end_lo,y
+    cmp #8
+    bcc se_bad
+se_length_ok:
+    clc
+    lda stream_end_lo,y
+    adc stream_loop_lo,y
+    sta stream_end_lo,y
+    lda stream_end_mid,y
+    adc stream_loop_mid,y
+    sta stream_end_mid,y
+    lda stream_end_hi,y
+    adc stream_loop_hi,y
+    sta stream_end_hi,y
+    bcs se_bad
+    ; end <= sample length, unsigned 24-bit
+    lda stream_end_hi,y
+    cmp stream_len_hi,y
+    bcc se_absolute
+    bne se_bad
+    lda stream_end_mid,y
+    cmp inst_len_hi,y
+    bcc se_absolute
+    bne se_bad
+    lda stream_end_lo,y
+    cmp inst_len_lo,y
+    bcc se_absolute
+    bne se_bad
+se_absolute:
+    clc
+    lda stream_loop_lo,y
+    adc file_total
+    sta stream_loop_lo,y
+    lda stream_loop_mid,y
+    adc file_total+1
+    sta stream_loop_mid,y
+    lda stream_loop_hi,y
+    adc file_total+2
+    sta stream_loop_hi,y
+    bcs se_bad
+    clc
+    lda stream_end_lo,y
+    adc file_total
+    sta stream_end_lo,y
+    lda stream_end_mid,y
+    adc file_total+1
+    sta stream_end_mid,y
+    lda stream_end_hi,y
+    adc file_total+2
+    sta stream_end_hi,y
+    bcs se_bad
+    clc
+    rts
+se_bad:
+    sec
+    rts
+
+; Slot 3 media ABI. Keep the selected DOC slot separate.
+stream_stage_file:
+    lda slot_offset
+    cmp #$30
+    bne :+
+    jmp ss_bad
+:
+    lda SMB
+    cmp #'M'
+    bne ss_bad_near
+    lda SMB+1
+    cmp #'B'
+    bne ss_bad_near
+    lda #$39
+    jsr stream_cmd
+    bcs ss_bad_near
+    cmp #$55
+    bne ss_bad_near
+    ldx slot_offset
+    lda GLU+9,x
+    and #$20
+    beq ss_bad_near
+    lda eof_size+2
+    cmp #$4d
+    bcs ss_bad_near
+    lda eof_size
+    sta SMB+8
+    lda eof_size+1
+    sta SMB+9
+    lda eof_size+2
+    sta SMB+10
+    lda #0
+    sta SMB+11
+    lda #$31
+    jsr stream_cmd
+    bcs ss_bad_near
+    cmp #0
+    bne ss_bad_near
+    lda #1
+    sta stream_owned
+    lda #0
+    sta mark_pos
+    sta mark_pos+1
+    sta mark_pos+2
+    sta file_pos
+    sta file_pos+1
+    sta file_pos+2
+    jsr MLI
+    .byte $ce
+    .word mark_params
+    bcc :+
+ss_bad_near:
+    jmp ss_bad
+:
+    ldx #3
+    lda #$ff
+ss_crc_init:
+    sta stream_crc,x
+    dex
+    bpl ss_crc_init
+    PRINT stream_stage_msg
+ss_read:
+    sec
+    lda eof_size
+    sbc file_pos
+    sta chunk_limit
+    lda eof_size+1
+    sbc file_pos+1
+    sta ss_left_mid
+    lda eof_size+2
+    sbc file_pos+2
+    ora ss_left_mid
+    beq ss_tail
+    lda #0
+    sta chunk_limit
+    jmp ss_chunk
+ss_tail:
+    lda chunk_limit
+    bne ss_chunk
+    jmp ss_commit
+ss_chunk:
+    jsr read_chunk
+    bcc :+
+    jmp ss_bad
+:
+    ldy #0
+ss_send:
+    lda STAGE,y
+    jsr stream_crc_byte
+    ldx #0
+    sty ss_index
+    ldy #0
+ss_wait:
+    lda SMB+3
+    and #$40
+    beq :+
+    jmp ss_bad
+:
+    lda SMB+3
+    and #2
+    bne ss_ready
+    dey
+    bne ss_wait
+    dex
+    bne ss_wait
+    jmp ss_bad
+ss_ready:
+    ldy ss_index
+    lda STAGE,y
+    sta SMB+5
+    iny
+    cpy chunk_limit
+    bne ss_send
+    lda KBD
+    bmi :+
+    jmp ss_read
+:
+    bit KBDSTRB
+    and #$7f
+    cmp #$1b
+    beq :+
+    jmp ss_read
+:
+    jmp ss_bad
+ss_commit:
+    ldx #3
+ss_crc_args:
+    lda stream_crc,x
+    eor #$ff
+    sta stream_crc,x
+    sta SMB+8,x
+    dex
+    bpl ss_crc_args
+    lda #$32
+    jsr stream_cmd
+    bcs ss_bad
+    cmp #0
+    bne ss_bad
+ss_scan:
+    lda #$38
+    jsr stream_cmd
+    bcs ss_bad
+    cmp #$54
+    beq ss_bind
+    cmp #0
+    bne ss_bad
+    lda KBD
+    bpl ss_scan
+    bit KBDSTRB
+    and #$7f
+    cmp #$1b
+    bne ss_scan
+    jmp ss_bad
+ss_bind:
+    ldx #3
+ss_bind_args:
+    lda stream_crc,x
+    sta SMB+8,x
+    dex
+    bpl ss_bind_args
+    lda #$3a
+    jsr stream_cmd
+    bcs ss_bad
+    cmp #0
+    bne ss_bad
+    clc
+    rts
+ss_bad:
+    sec
+    rts
+stream_crc_byte:
+    eor stream_crc
+    sta stream_crc
+    ldx #8
+ss_crc_bit:
+    lsr stream_crc+3
+    ror stream_crc+2
+    ror stream_crc+1
+    ror stream_crc
+    bcc ss_crc_next
+    lda stream_crc+3
+    eor #$ed
+    sta stream_crc+3
+    lda stream_crc+2
+    eor #$b8
+    sta stream_crc+2
+    lda stream_crc+1
+    eor #$83
+    sta stream_crc+1
+    lda stream_crc
+    eor #$20
+    sta stream_crc
+ss_crc_next:
+    dex
+    bne ss_crc_bit
+    rts
+stream_cmd:
+    pha
+    jsr ss_idle
+    bcc :+
+    pla
+    sec
+    rts
+:
+    lda SMB+10
+    clc
+    adc #1
+    sta ss_seq
+    pla
+    sta SMB+4
+    jsr ss_idle
+    bcs ss_cmd_bad
+    lda SMB+11
+    cmp ss_seq
+    bne ss_cmd_bad
+    lda SMB+12
+    clc
+    rts
+ss_cmd_bad:
+    sec
+    rts
+ss_idle:
+    ldx #0
+    ldy #0
+ss_idle_loop:
+    lda SMB+3
+    and #4
+    beq ss_idle_done
+    dey
+    bne ss_idle_loop
+    dex
+    bne ss_idle_loop
+    sec
+    rts
+ss_idle_done:
+    lda SMB+3
+    and #$40
+    bne ss_cmd_bad
+    clc
+    rts
+stream_cleanup:
+    lda stream_owned
+    beq ss_clean_done
+    lda #$3b
+    jsr stream_cmd
+    bcs ss_clean_fail
+    cmp #0
+    bne ss_clean_fail
+    lda #$34
+    jsr stream_cmd
+    bcs ss_clean_fail
+    cmp #0
+    bne ss_clean_fail
+    lda #0
+    sta stream_owned
+ss_clean_done:
+    rts
+ss_clean_fail:
+    PRINT stream_release_msg
+    rts
+
+stream_restart:
+    ; Both oscillators halted; odd oscillator is the actual streamed voice.
+    jsr halt_pair
+    lda osc
+    clc
+    adc #$a0
+    tay
+    lda #1
+    jsr doc_write
+    iny
+    lda #1
+    jsr doc_write
+    ldy #$e7
+    lda track
+    jsr doc_write
+    ldy #$f1
+    lda #0
+    jsr doc_write
+    ldx track
+    lda sounding,x
+    sta stream_instrument
+    ldy #$e8
+    ldx stream_instrument
+    lda stream_pos_lo,x
+    jsr doc_write
+    iny
+    ldx stream_instrument
+    lda stream_pos_mid,x
+    jsr doc_write
+    iny
+    ldx stream_instrument
+    lda stream_pos_hi,x
+    jsr doc_write
+    iny
+    ldx stream_instrument
+    lda stream_end_lo,x
+    jsr doc_write
+    iny
+    ldx stream_instrument
+    lda stream_end_mid,x
+    jsr doc_write
+    iny
+    ldx stream_instrument
+    lda stream_end_hi,x
+    jsr doc_write
+    iny
+    ldx stream_instrument
+    lda stream_loop_lo,x
+    jsr doc_write
+    iny
+    ldx stream_instrument
+    lda stream_loop_mid,x
+    jsr doc_write
+    iny
+    ldx stream_instrument
+    lda stream_loop_hi,x
+    jsr doc_write
+    ldy #$f1
+    ldx stream_instrument
+    lda inst_kind,x
+    cmp #9
+    beq :+
+    lda #1
+    bne :++
+:
+    lda #3
+:
+    jsr doc_write
+    lda GLU+1,x
+    and #$81
+    cmp #1
+    beq :+
+    lda #1
+    sta stream_fault
+    rts
+:
+    jsr write_freq
+    jsr write_gain
+    lda osc
+    clc
+    adc #$c1
+    tay
+    lda #9
+    jsr doc_write
+    lda osc
+    clc
+    adc #$a1
+    tay
+    ldx track
+    lda song+9,x
+    asl
+    asl
+    asl
+    asl
+    jmp doc_write
+stream_len_hi: .res 32,0
+stream_pos_lo: .res 32,0
+stream_pos_mid: .res 32,0
+stream_pos_hi: .res 32,0
+stream_end_lo: .res 32,0
+stream_end_mid: .res 32,0
+stream_end_hi: .res 32,0
+stream_loop_lo: .res 32,0
+stream_loop_mid: .res 32,0
+stream_loop_hi: .res 32,0
+stream_owned: .byte 0
+stream_fault: .byte 0
+stream_crc: .res 4,0
+stream_instrument: .byte 0
+ss_index: .byte 0
+ss_left_mid: .byte 0
+ss_seq: .byte 0
+stream_error_msg: .byte "STREAM STAGE/BIND FAILED.",13,0
+stream_release_msg: .byte "STREAM RELEASE FAILED. RESET CARD.",13,0
+stream_ready_msg: .byte "SDRAM DOC STREAM READY.",13,0
+stream_stage_msg: .byte "STAGING FILE IN SHARED SDRAM. ESC ABORTS.",13,0
