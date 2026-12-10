@@ -4901,7 +4901,9 @@ browser_seek_retry:
     cmp #0
     beq browser_fetch_next
     cmp #$ea
-    bne browser_failed
+    beq :+
+    jmp browser_failed
+:
     lda KBD
     bpl browser_seek_retry
     bit KBDSTRB
@@ -4912,24 +4914,36 @@ browser_seek_retry:
 browser_fetch_next:
     lda #$23
     jsr stream_cmd
-    bcs browser_failed
+    bcc :+
+    jmp browser_failed
+:
     cmp #$d0
     beq browser_eof
     cmp #0
-    bne browser_failed
+    beq :+
+    jmp browser_failed
+:
     jsr direct_reply_byte
-    bcs browser_failed
+    bcc :+
+    jmp browser_failed
+:
     cmp #2
-    bcc browser_failed
+    bcs :+
+    jmp browser_failed
+:
     cmp #65
-    bcs browser_failed
+    bcc :+
+    jmp browser_failed
+:
     sta browser_len
     ldx browser_count
     jsr browser_addr
     ldy #0
 browser_fetch_bytes:
     jsr direct_reply_byte
-    bcs browser_failed
+    bcc :+
+    jmp browser_failed
+:
 browser_store:
     sta BROWSE_BUF,y
     iny
@@ -4948,13 +4962,17 @@ browser_eof:
     sta browser_end
 browser_page_ready:
     lda browser_juke
-    bne browser_draw_or_juke
+    beq :+
+    jmp browser_draw_or_juke
+:
     lda browser_count
     beq browser_no_sel
     cmp browser_sel
     bcc browser_clamp
     beq browser_clamp
-    bne browser_draw_or_juke
+    beq :+
+    jmp browser_draw_or_juke
+:
 browser_clamp:
     sec
     sbc #1
@@ -5076,14 +5094,18 @@ browser_keys:
     cmp #$0b
     beq browser_up
     cmp #$08
-    beq browser_parent
+    bne :+
+    jmp browser_parent
+:
     and #$df
     cmp #'Q'
     bne :+
     jmp quit
 :
     cmp #'J'
-    beq browser_start_juke
+    bne :+
+    jmp browser_start_juke
+:
     cmp #'U'
     beq browser_up
     cmp #'D'
@@ -5093,27 +5115,37 @@ browser_keys:
     cmp #'G'
     beq browser_next
     cmp #'B'
-    beq browser_parent
+    bne :+
+    jmp browser_parent
+:
     cmp #'L'
-    bne browser_keys
+    beq :+
+    jmp browser_keys
+:
     jmp browser_open
 browser_down:
     lda browser_sel
     clc
     adc #1
     cmp browser_count
-    bcs browser_keys
+    bcc :+
+    jmp browser_keys
+:
     sta browser_sel
     jmp browser_draw
 browser_up:
     lda browser_sel
-    beq browser_keys
+    bne :+
+    jmp browser_keys
+:
     dec browser_sel
     jmp browser_draw
 browser_prev:
     lda browser_page
     ora browser_page+1
-    beq browser_keys
+    bne :+
+    jmp browser_keys
+:
     sec
     lda browser_page
     sbc #BROWSE_N
@@ -5126,7 +5158,9 @@ browser_prev:
     jmp browser_fetch
 browser_next:
     lda browser_end
-    bne browser_keys
+    beq :+
+    jmp browser_keys
+:
     jsr browser_advance_page
     jmp browser_fetch
 browser_advance_page:
@@ -5142,7 +5176,9 @@ browser_advance_page:
     rts
 browser_parent:
     ldx browser_dir
-    beq browser_keys
+    bne :+
+    jmp browser_keys
+:
 browser_parent_loop:
     lda browser_dir,x
     cmp #'/'
@@ -5177,7 +5213,9 @@ browser_juke_pick:
     jsr browser_addr
     ldy #0
     jsr browser_read_byte
-    beq browser_choose
+    bne :+
+    jmp browser_choose
+:
     inc browser_sel
     jmp browser_juke_pick
 browser_juke_page_end:
