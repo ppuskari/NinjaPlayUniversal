@@ -3,13 +3,14 @@ import pathlib,sys,zlib
 import test_ntp8_file as base
 from test_ntp8_direct import DirectMemory,DirectAuxMemory
 class PickerMixin:
-    def __init__(self,program,song,stop_first=False,**kw):
+    def __init__(self,program,song,stop_first=False,copy_fail=False,**kw):
         super().__init__(program,song,**kw)
         self.ram[0xc300]=0x60
         self.ram[0xbf98]=0xb3
         self.dir_index=0;self.folder="";self.catalog=[]
         self.loads=[];self.dir_opens=[];self.seeks=[]
         self.wave_checks=[];self.phases=[];self.wave_pending=None
+        self.copy_checks=[];self.copy_pending=None;self.copy_fail=copy_fail
         self.stop_first=stop_first
         self.files={"ELYSIUM.NTP":song,"LIVININS.NTP":song,"NTP/ALPHA.NTP":song}
     def __getitem__(self,a):
@@ -23,7 +24,7 @@ class PickerMixin:
         if a==0xc010 and self.handler is not None:
             self.stop_first=False
             return
-        if a==0xc0b4 and v in (0x41,0x40,0x2b,0x23,0x24,0x3d,0x42,0x43,0x44,0x45):
+        if a==0xc0b4 and v in (0x41,0x40,0x2b,0x23,0x24,0x3d,0x42,0x43,0x44,0x45,0x46,0x47,0x48):
             self.commands.append(v);self.seq=(self.seq+1)&255;self.rc=0
             self.reply.clear()
             if v==0x41:self.rc=0x57
@@ -43,6 +44,23 @@ class PickerMixin:
                 data=self.staged[off:off+length]
                 self.rc=0x54 if (all(data) if mode else length>=8 and data[-8:]==bytes(8)) else 0xf2
                 self.wave_pending=None
+            elif v==0x46:self.rc=0x59
+            elif v==0x47:
+                assert self.path_armed and len(self.path_bytes)==7
+                assert self.owned and self.scanned and not self.enabled and self.handler is not None
+                assert all(x&1 for x in self.reg[0xa0:0xc0])
+                off=int.from_bytes(self.path_bytes[:3],'little')
+                length=int.from_bytes(self.path_bytes[3:5],'little')
+                dest=int.from_bytes(self.path_bytes[5:7],'little')
+                assert 0<length<=min(32768,self.size-off,65536-dest)
+                self.copy_pending=(off,length,dest);self.copy_checks.append(self.copy_pending)
+                self.path_armed=False
+            elif v==0x48:
+                off,length,dest=self.copy_pending
+                if self.copy_fail:self.rc=0xf2
+                else:
+                    self.wave[dest:dest+length]=self.staged[off:off+length];self.rc=0x54
+                self.copy_pending=None
             elif v==0x45:
                 assert self.owned and self.scanned
                 self.phases.append(int.from_bytes(self.args,'little'))
@@ -126,14 +144,25 @@ assert bad.phases==[10,11,12,1],bad.phases
 pattern=start-1024
 def pan_song(raw):
     data=bytearray(song)
-    data[pattern+2:pattern+4]=bytes((8,0))
-    data[pattern+2*16+2:pattern+2*16+4]=bytes((8,128 if raw else 1))
+    # Track 1: note-trigger left, no-note right, next note right.
+    data[pattern+6:pattern+8]=bytes((8,0))
+    data[pattern+16+6:pattern+16+8]=bytes((8,128 if raw else 1))
     return bytes(data)
 for raw in (True,False):
     pan=base.run(p,pan_song(raw),direct=True,keys=(0xb4,0xc4,0x8d,0xd1))
-    starts=[(r,v) for r,v in pan.events if r==0xa1 and not v&1]
-    assert pan.acks>0 and not pan.owned and starts,starts
-    assert starts[0][1]&16,starts
+    starts=[v for r,v in pan.events if r==0xa3 and not v&1]
+    assert pan.acks>0 and not pan.owned and len(starts)==2,starts
+    assert starts[0]&16 and not starts[1]&16,starts
+    assert pan.descriptors==m.descriptors[:len(pan.descriptors)]
 print("PASS A4 8xx parser, persistent note-trigger panning and phase submarkers")
+if song[6]==3:
+    copied=run(["M","4","D",0x8d,"Q"])
+    assert copied.copy_checks==[(len(song)-256,256,1024)],copied.copy_checks
+    assert copied.wave==m.wave and copied.descriptors==m.descriptors[:len(copied.descriptors)]
+    assert copied.phases==[10,11,12,1,2,3]
+    failed=run(["M","4","D",0x8d,"Q"],copy_fail=True)
+    assert not failed.owned and not failed.bound and not failed.enabled and not failed.acks
+    assert failed.copy_checks and not failed.descriptors
+    print("PASS A4 opt-in MCU resident copy and abort before timer on failed verification")
 print("PASS M6D A3 MCU predicates, exact 24-bit loop extent and malformed sample refusal before DOC write")
 print("PASS M6D A2 picker: immediate play, two consecutive leases/timer restores, folder navigation, sequential jukebox, ESC cancels, refused bind/short read/busy timer, explicit stale override")
