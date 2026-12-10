@@ -7,7 +7,7 @@ class DirectMemory(StreamMemory):
     def __init__(self,program,song,bad_reply=False,**kw):
         super().__init__(program,song,**kw)
         self.reply=deque();self.path_bytes=bytearray();self.path_armed=False
-        self.bad_reply=bad_reply;self.direct_reads=[]
+        self.bad_reply=bad_reply;self.source_reads=[]
     def __getitem__(self,a):
         if a==0xc0b3:return 2|(128 if self.reply else 0)
         if a==0xc0b5:
@@ -36,7 +36,7 @@ class DirectMemory(StreamMemory):
             elif v==0x3f:
                 assert self.scanned and self.owned and not self.enabled
                 assert arg<self.size
-                self.direct_reads.append(arg)
+                self.source_reads.append(arg)
                 b=self.song[arg:arg+128]
                 self.reply.extend(bytes([len(b)])+(b[:1] if self.bad_reply else b))
             return
@@ -51,7 +51,7 @@ assert m.commands[:5]==[0x3c,0x21,0x3d,0x3e,0x33],m.commands
 assert m.commands[-4:]==[0x39,0x3a,0x3b,0x34],m.commands
 assert not m.owned and not m.bound and not m.enabled
 assert not any(x in (0xc8,0xd1,0xca,0xce,0xcc) for x in m.mli),m.mli
-assert m.acks>0 and m.descriptors and m.direct_reads,(m.acks,m.descriptors,m.direct_reads,m.mli,m.events[-30:],m.keys,m.writes[-15:],getattr(m,'output',None))
+assert m.acks>0 and m.descriptors and m.source_reads,(m.acks,m.descriptors,m.source_reads,m.mli,m.events[-30:],m.keys,m.writes[-15:],getattr(m,'output',None))
 assert not m.playback_reads
 if song[6]==3:assert m.wave[1024:1280]==song[-256:]
 else:assert not any(m.wave)
