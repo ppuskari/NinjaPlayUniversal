@@ -2178,11 +2178,11 @@ path_ready:
 :
     lda #$c8
     sta io_stage
-    jsr MLI
-    .byte $c8
-    .word open_params
+    jsr direct_open
     bcc :+
-    jmp disk_error
+    jsr stream_failure_report
+    sec
+    rts
 :
     lda #0
     sta cache_shift_hi
@@ -2204,14 +2204,7 @@ init_pairs:
     sta read_ref
     sta close_ref
     sta mark_ref
-    lda #$d1
-    sta io_stage
-    jsr MLI
-    .byte $d1
-    .word eof_params
-    bcc :+
-    jmp close_error
-:
+    ; direct_open supplied the verified length and CRC from QUERY.
     ; Read the fixed header, then only instrument/order/pattern data.
     ; File can exceed main memory; sample payload is staged separately.
     ; 24-bit EOF checked against exact score and resident sample extents.
@@ -2370,8 +2363,6 @@ capability_missing:
     rts
 capability_ok:
     ; Stream-only songs use verified whole-file SDRAM staging after consent.
-    lda stream_required
-    beq :+
     lda cache_mode
     beq :+
     lda aux_active
@@ -2390,9 +2381,7 @@ capability_ok:
     clc
     rts
 :
-    jsr MLI
-    .byte $ce
-    .word mark_params
+    jsr direct_seek
     bcc :+
     pha
     lda #$ce
@@ -2436,10 +2425,7 @@ disk_error:
     sec
     rts
 close_file:
-    jsr MLI
-    .byte $cc
-    .word close_params
-    bcs close_failed
+    ; File is a snapshot in SDRAM. Only stream_cleanup releases it.
     lda #0
     sta file_open
     clc
@@ -3012,7 +2998,7 @@ reserved: .byte 0
 last_error: .byte 0
 io_stage: .byte 0
 path: .res 65,0
-default_path: .byte 23,"/PRODOS.2.4.3/TONES.NTP"
+default_path: .byte 11,"ELYSIUM.NTP"
 open_params: .byte 3
     .word path,IOBUF
 file_ref: .byte 0
@@ -3029,7 +3015,7 @@ close_ref: .byte 0
 mark_params: .byte 2
 mark_ref: .byte 0
 mark_pos: .byte 0,0,0
-file_prompt: .byte "NTP PATH (RETURN = TONES.NTP ON TEST DISK):",13,0
+file_prompt: .byte "SD NTP PATH (RETURN = ELYSIUM.NTP):",13,0
 loaded_msg: .byte "NTP LOADED AND VALIDATED.",13,0
 mem_error: .byte "NOT ENOUGH FREE MAIN RAM.",13,0
 format_msg: .byte "UNSUPPORTED OR DAMAGED NTP FILE.",13,0
@@ -3112,33 +3098,103 @@ pan_ctl: .byte 0
 ; Score remains resident; all file reads target unreserved pages.
 ; No MLI READ targets protected executable or ProDOS pages.
 read_exact:
-    lda #$ca
-    sta io_stage
-    jsr MLI
-    .byte $ca
-    .word read_params
-    bcs read_failed
-    lda transferred
-    cmp request
-    bne read_failed
-    lda transferred+1
-    cmp request+1
-    bne read_failed
-    clc
-    lda file_pos
-    adc request
-    sta file_pos
-    lda file_pos+1
-    adc request+1
-    sta file_pos+1
-    lda file_pos+2
-    adc #0
-    sta file_pos+2
+    ; Read a verified staged snapshot, never the ProDOS filesystem.
+    ; The firmware returns up to 128 bytes at an absolute file offset.
+    lda read_addr
+    sta direct_store+1
+    lda read_addr+1
+    sta direct_store+2
+    lda request
+    sta direct_remain
+    lda request+1
+    sta direct_remain+1
+direct_read_next:
+    lda direct_remain
+    ora direct_remain+1
+    bne :+
     clc
     rts
-read_failed:
+:
+    ldx #2
+direct_read_args:
+    lda file_pos,x
+    sta SMB+8,x
+    dex
+    bpl direct_read_args
+    lda #0
+    sta SMB+11
+    lda #$3f
+    jsr stream_cmd
+    bcs direct_read_bad
+    cmp #0
+    bne direct_read_bad
+    jsr direct_reply_byte
+    bcs direct_read_bad
+    cmp #1
+    bcc direct_read_bad
+    cmp #129
+    bcs direct_read_bad
+    sta direct_count
+    lda direct_remain+1
+    bne direct_copy
+    lda direct_remain
+    cmp direct_count
+    bcs direct_copy
+    sta direct_count
+direct_copy:
+    ldy #0
+direct_read_byte:
+    jsr direct_reply_byte
+    bcs direct_read_bad
+direct_store:
+    sta $ffff,y
+    iny
+    cpy direct_count
+    bne direct_read_byte
+    tya
+    clc
+    adc direct_store+1
+    sta direct_store+1
+    bcc :+
+    inc direct_store+2
+:
+    tya
+    clc
+    adc file_pos
+    sta file_pos
+    bcc :+
+    inc file_pos+1
+    bne :+
+    inc file_pos+2
+:
+    sec
+    lda direct_remain
+    sbc direct_count
+    sta direct_remain
+    lda direct_remain+1
+    sbc #0
+    sta direct_remain+1
+    jmp direct_read_next
+direct_read_bad:
     sec
     rts
+direct_reply_byte:
+    lda SMB+3
+    bpl direct_read_bad
+    lda SMB+5
+    clc
+    rts
+direct_seek:
+    ldx #2
+:
+    lda mark_pos,x
+    sta file_pos,x
+    dex
+    bpl :-
+    clc
+    rts
+direct_remain: .word 0
+direct_count: .byte 0
 read_chunk:
     lda #<STAGE
     sta read_addr
@@ -3530,9 +3586,7 @@ cache_select:
     lda cache_shift_hi
     adc pattern_file_base+2
     sta mark_pos+2
-    jsr MLI
-    .byte $ce
-    .word mark_params
+    jsr direct_seek
     bcc :+
     jmp cache_bad
 :
@@ -4232,9 +4286,7 @@ stream_seek_sample:
     lda stream_pos_hi,y
     sta mark_pos+2
     sta file_pos+2
-    jsr MLI
-    .byte $ce
-    .word mark_params
+    jsr direct_seek
     rts
 ; Type9 has no zero stop markers through its declared loop end. Type8
 ; preserves native one-shot zero semantics. Validate before any DOC write.
@@ -4285,167 +4337,155 @@ svw_bad:
     rts
 
 ; Slot 3 media ABI. Keep the selected DOC slot separate.
-stream_stage_file:
-    lda #0
-    sta ss_last_cmd
+direct_open:
     lda slot_offset
     cmp #$30
-    bne :+
-    jmp ss_bad
-:
+    beq direct_open_bad
     lda SMB
     cmp #'M'
-    bne ss_bad_near
+    bne direct_open_bad
     lda SMB+1
     cmp #'B'
-    bne ss_bad_near
+    bne direct_open_bad
+    lda #$3c
+    jsr stream_cmd
+    bcs direct_open_bad
+    cmp #$56
+    bne direct_open_bad
+    lda #$21
+    jsr stream_cmd
+    bcs direct_open_bad
+    cmp #0
+    bne direct_open_bad
+    ldy #1
+direct_path:
+    lda SMB+3
+    and #2
+    beq direct_open_bad
+    lda path,y
+    sta SMB+5
+    cpy path
+    beq direct_path_end
+    iny
+    bne direct_path
+direct_path_end:
+    lda SMB+3
+    and #2
+    beq direct_open_bad
+    lda #0
+    sta SMB+5
+    sta SMB+9
+    sta SMB+10
+    sta SMB+11
+    lda #1
+    sta SMB+8
+    lda #$3d
+    jsr stream_cmd
+    bcs direct_open_bad
+    cmp #0
+    bne direct_open_bad
+    lda #1
+    sta stream_owned
+    jmp direct_loading
+direct_open_bad:
+    sec
+    rts
+direct_loading:
+    PRINT direct_stage_msg
+direct_step:
+    lda #$3e
+    jsr stream_cmd
+    bcs direct_open_bad
+    cmp #$54
+    beq direct_query
+    cmp #0
+    bne direct_open_bad
+    lda KBD
+    bpl direct_step
+    bit KBDSTRB
+    and #$7f
+    cmp #$1b
+    bne direct_step
+    jmp direct_open_bad
+direct_query:
+    lda #$33
+    jsr stream_cmd
+    bcs direct_query_bad
+    cmp #0
+    bne direct_query_bad
+    jsr direct_reply_byte
+    bcs direct_query_bad
+    cmp #17
+    bne direct_query_bad
+    jsr direct_reply_byte
+    bcs direct_query_bad
+    cmp #2
+    bne direct_query_bad
+    ldx #4
+direct_skip_base:
+    jsr direct_reply_byte
+    bcs direct_query_bad
+    dex
+    bne direct_skip_base
+    ldx #0
+direct_size:
+    jsr direct_reply_byte
+    bcs direct_query_bad
+    sta eof_size,x
+    inx
+    cpx #3
+    bne direct_size
+    jsr direct_reply_byte
+    bcs direct_query_bad
+    cmp #0
+    bne direct_query_bad
+    ldx #0
+direct_received:
+    jsr direct_reply_byte
+    bcs direct_query_bad
+    cmp eof_size,x
+    bne direct_query_bad
+    inx
+    cpx #3
+    bne direct_received
+    jsr direct_reply_byte
+    bcs direct_query_bad
+    cmp #0
+    bne direct_query_bad
+    ldx #0
+direct_crc:
+    jsr direct_reply_byte
+    bcs direct_query_bad
+    sta stream_crc,x
+    inx
+    cpx #4
+    bne direct_crc
+    clc
+    rts
+direct_query_bad:
+    sec
+    rts
+direct_stage_msg: .byte "MCU SD LOAD AND VERIFY. ESC ABORTS.",13,0
+direct_bind_attempted: .byte 0
+stream_stage_file:
+    ; Existing native sequencer is the consumer of the already verified file.
     lda #$39
     jsr stream_cmd
-    bcs ss_bad_near
+    bcs ss_bad
     cmp #$55
-    bne ss_bad_near
+    bne ss_bad
     ldx slot_offset
     lda GLU+9,x
     and #$20
-    beq ss_bad_near
-    lda eof_size+2
-    cmp #$4d
-    bcs ss_bad_near
-    lda eof_size
-    sta SMB+8
-    lda eof_size+1
-    sta SMB+9
-    lda eof_size+2
-    sta SMB+10
-    lda #0
-    sta SMB+11
-    lda #$31
-    jsr stream_cmd
-    bcs ss_bad_near
-    cmp #0
-    bne ss_bad_near
-    lda #1
-    sta stream_owned
-    lda #0
-    sta mark_pos
-    sta mark_pos+1
-    sta mark_pos+2
-    sta file_pos
-    sta file_pos+1
-    sta file_pos+2
-    jsr MLI
-    .byte $ce
-    .word mark_params
-    bcc :+
-ss_bad_near:
-    jmp ss_bad
-:
-    ldx #3
-    lda #$ff
-ss_crc_init:
-    sta stream_crc,x
-    dex
-    bpl ss_crc_init
-    PRINT stream_stage_msg
-ss_read:
-    sec
-    lda eof_size
-    sbc file_pos
-    sta chunk_limit
-    lda eof_size+1
-    sbc file_pos+1
-    sta ss_left_mid
-    lda eof_size+2
-    sbc file_pos+2
-    ora ss_left_mid
-    beq ss_tail
-    lda #0
-    sta chunk_limit
-    jmp ss_chunk
-ss_tail:
-    lda chunk_limit
-    bne ss_chunk
-    jmp ss_commit
-ss_chunk:
-    jsr read_chunk
-    bcc :+
-    jmp ss_bad
-:
-    ldy #0
-ss_send:
-    lda STAGE,y
-    jsr stream_crc_byte
-    ldx #0
-    sty ss_index
-    ldy #0
-ss_wait:
-    lda SMB+3
-    and #$40
-    beq :+
-    jmp ss_bad
-:
-    lda SMB+3
-    and #2
-    bne ss_ready
-    dey
-    bne ss_wait
-    dex
-    bne ss_wait
-    jmp ss_bad
-ss_ready:
-    ldy ss_index
-    lda STAGE,y
-    sta SMB+5
-    iny
-    cpy chunk_limit
-    bne ss_send
-    lda KBD
-    bmi :+
-    jmp ss_read
-:
-    bit KBDSTRB
-    and #$7f
-    cmp #$1b
-    beq :+
-    jmp ss_read
-:
-    jmp ss_bad
-ss_commit:
-    ldx #3
-ss_crc_args:
-    lda stream_crc,x
-    eor #$ff
-    sta stream_crc,x
-    sta SMB+8,x
-    dex
-    bpl ss_crc_args
-    lda #$32
-    jsr stream_cmd
-    bcs ss_bad
-    cmp #0
-    bne ss_bad
-ss_scan:
-    lda #$38
-    jsr stream_cmd
-    bcs ss_bad
-    cmp #$54
-    beq ss_bind
-    cmp #0
-    bne ss_bad
-    lda KBD
-    bpl ss_scan
-    bit KBDSTRB
-    and #$7f
-    cmp #$1b
-    bne ss_scan
-    jmp ss_bad
-ss_bind:
+    beq ss_bad
     ldx #3
 ss_bind_args:
     lda stream_crc,x
     sta SMB+8,x
     dex
     bpl ss_bind_args
+    lda #1
+    sta direct_bind_attempted
     lda #$3a
     jsr stream_cmd
     bcs ss_bad
@@ -4456,95 +4496,6 @@ ss_bind_args:
 ss_bad:
     sec
     rts
-; IEEE reflected CRC32: table index = input XOR old CRC low byte.
-; Four byte planes avoid an index multiply on NMOS 6502. Y is preserved
-; for the staging loop. Same initial/final XOR and on-wire CRC as before.
-stream_crc_byte:
-    eor stream_crc
-    tax
-    lda stream_crc+1
-    eor stream_crc_table0,x
-    sta stream_crc
-    lda stream_crc+2
-    eor stream_crc_table1,x
-    sta stream_crc+1
-    lda stream_crc+3
-    eor stream_crc_table2,x
-    sta stream_crc+2
-    lda stream_crc_table3,x
-    sta stream_crc+3
-    rts
-
-; Generated from reflected polynomial $EDB88320, 8 shifts per entry.
-stream_crc_table0:
-    .byte $00,$96,$2c,$ba,$19,$8f,$35,$a3,$32,$a4,$1e,$88,$2b,$bd,$07,$91
-    .byte $64,$f2,$48,$de,$7d,$eb,$51,$c7,$56,$c0,$7a,$ec,$4f,$d9,$63,$f5
-    .byte $c8,$5e,$e4,$72,$d1,$47,$fd,$6b,$fa,$6c,$d6,$40,$e3,$75,$cf,$59
-    .byte $ac,$3a,$80,$16,$b5,$23,$99,$0f,$9e,$08,$b2,$24,$87,$11,$ab,$3d
-    .byte $90,$06,$bc,$2a,$89,$1f,$a5,$33,$a2,$34,$8e,$18,$bb,$2d,$97,$01
-    .byte $f4,$62,$d8,$4e,$ed,$7b,$c1,$57,$c6,$50,$ea,$7c,$df,$49,$f3,$65
-    .byte $58,$ce,$74,$e2,$41,$d7,$6d,$fb,$6a,$fc,$46,$d0,$73,$e5,$5f,$c9
-    .byte $3c,$aa,$10,$86,$25,$b3,$09,$9f,$0e,$98,$22,$b4,$17,$81,$3b,$ad
-    .byte $20,$b6,$0c,$9a,$39,$af,$15,$83,$12,$84,$3e,$a8,$0b,$9d,$27,$b1
-    .byte $44,$d2,$68,$fe,$5d,$cb,$71,$e7,$76,$e0,$5a,$cc,$6f,$f9,$43,$d5
-    .byte $e8,$7e,$c4,$52,$f1,$67,$dd,$4b,$da,$4c,$f6,$60,$c3,$55,$ef,$79
-    .byte $8c,$1a,$a0,$36,$95,$03,$b9,$2f,$be,$28,$92,$04,$a7,$31,$8b,$1d
-    .byte $b0,$26,$9c,$0a,$a9,$3f,$85,$13,$82,$14,$ae,$38,$9b,$0d,$b7,$21
-    .byte $d4,$42,$f8,$6e,$cd,$5b,$e1,$77,$e6,$70,$ca,$5c,$ff,$69,$d3,$45
-    .byte $78,$ee,$54,$c2,$61,$f7,$4d,$db,$4a,$dc,$66,$f0,$53,$c5,$7f,$e9
-    .byte $1c,$8a,$30,$a6,$05,$93,$29,$bf,$2e,$b8,$02,$94,$37,$a1,$1b,$8d
-stream_crc_table1:
-    .byte $00,$30,$61,$51,$c4,$f4,$a5,$95,$88,$b8,$e9,$d9,$4c,$7c,$2d,$1d
-    .byte $10,$20,$71,$41,$d4,$e4,$b5,$85,$98,$a8,$f9,$c9,$5c,$6c,$3d,$0d
-    .byte $20,$10,$41,$71,$e4,$d4,$85,$b5,$a8,$98,$c9,$f9,$6c,$5c,$0d,$3d
-    .byte $30,$00,$51,$61,$f4,$c4,$95,$a5,$b8,$88,$d9,$e9,$7c,$4c,$1d,$2d
-    .byte $41,$71,$20,$10,$85,$b5,$e4,$d4,$c9,$f9,$a8,$98,$0d,$3d,$6c,$5c
-    .byte $51,$61,$30,$00,$95,$a5,$f4,$c4,$d9,$e9,$b8,$88,$1d,$2d,$7c,$4c
-    .byte $61,$51,$00,$30,$a5,$95,$c4,$f4,$e9,$d9,$88,$b8,$2d,$1d,$4c,$7c
-    .byte $71,$41,$10,$20,$b5,$85,$d4,$e4,$f9,$c9,$98,$a8,$3d,$0d,$5c,$6c
-    .byte $83,$b3,$e2,$d2,$47,$77,$26,$16,$0b,$3b,$6a,$5a,$cf,$ff,$ae,$9e
-    .byte $93,$a3,$f2,$c2,$57,$67,$36,$06,$1b,$2b,$7a,$4a,$df,$ef,$be,$8e
-    .byte $a3,$93,$c2,$f2,$67,$57,$06,$36,$2b,$1b,$4a,$7a,$ef,$df,$8e,$be
-    .byte $b3,$83,$d2,$e2,$77,$47,$16,$26,$3b,$0b,$5a,$6a,$ff,$cf,$9e,$ae
-    .byte $c2,$f2,$a3,$93,$06,$36,$67,$57,$4a,$7a,$2b,$1b,$8e,$be,$ef,$df
-    .byte $d2,$e2,$b3,$83,$16,$26,$77,$47,$5a,$6a,$3b,$0b,$9e,$ae,$ff,$cf
-    .byte $e2,$d2,$83,$b3,$26,$16,$47,$77,$6a,$5a,$0b,$3b,$ae,$9e,$cf,$ff
-    .byte $f2,$c2,$93,$a3,$36,$06,$57,$67,$7a,$4a,$1b,$2b,$be,$8e,$df,$ef
-stream_crc_table2:
-    .byte $00,$07,$0e,$09,$6d,$6a,$63,$64,$db,$dc,$d5,$d2,$b6,$b1,$b8,$bf
-    .byte $b7,$b0,$b9,$be,$da,$dd,$d4,$d3,$6c,$6b,$62,$65,$01,$06,$0f,$08
-    .byte $6e,$69,$60,$67,$03,$04,$0d,$0a,$b5,$b2,$bb,$bc,$d8,$df,$d6,$d1
-    .byte $d9,$de,$d7,$d0,$b4,$b3,$ba,$bd,$02,$05,$0c,$0b,$6f,$68,$61,$66
-    .byte $dc,$db,$d2,$d5,$b1,$b6,$bf,$b8,$07,$00,$09,$0e,$6a,$6d,$64,$63
-    .byte $6b,$6c,$65,$62,$06,$01,$08,$0f,$b0,$b7,$be,$b9,$dd,$da,$d3,$d4
-    .byte $b2,$b5,$bc,$bb,$df,$d8,$d1,$d6,$69,$6e,$67,$60,$04,$03,$0a,$0d
-    .byte $05,$02,$0b,$0c,$68,$6f,$66,$61,$de,$d9,$d0,$d7,$b3,$b4,$bd,$ba
-    .byte $b8,$bf,$b6,$b1,$d5,$d2,$db,$dc,$63,$64,$6d,$6a,$0e,$09,$00,$07
-    .byte $0f,$08,$01,$06,$62,$65,$6c,$6b,$d4,$d3,$da,$dd,$b9,$be,$b7,$b0
-    .byte $d6,$d1,$d8,$df,$bb,$bc,$b5,$b2,$0d,$0a,$03,$04,$60,$67,$6e,$69
-    .byte $61,$66,$6f,$68,$0c,$0b,$02,$05,$ba,$bd,$b4,$b3,$d7,$d0,$d9,$de
-    .byte $64,$63,$6a,$6d,$09,$0e,$07,$00,$bf,$b8,$b1,$b6,$d2,$d5,$dc,$db
-    .byte $d3,$d4,$dd,$da,$be,$b9,$b0,$b7,$08,$0f,$06,$01,$65,$62,$6b,$6c
-    .byte $0a,$0d,$04,$03,$67,$60,$69,$6e,$d1,$d6,$df,$d8,$bc,$bb,$b2,$b5
-    .byte $bd,$ba,$b3,$b4,$d0,$d7,$de,$d9,$66,$61,$68,$6f,$0b,$0c,$05,$02
-stream_crc_table3:
-    .byte $00,$77,$ee,$99,$07,$70,$e9,$9e,$0e,$79,$e0,$97,$09,$7e,$e7,$90
-    .byte $1d,$6a,$f3,$84,$1a,$6d,$f4,$83,$13,$64,$fd,$8a,$14,$63,$fa,$8d
-    .byte $3b,$4c,$d5,$a2,$3c,$4b,$d2,$a5,$35,$42,$db,$ac,$32,$45,$dc,$ab
-    .byte $26,$51,$c8,$bf,$21,$56,$cf,$b8,$28,$5f,$c6,$b1,$2f,$58,$c1,$b6
-    .byte $76,$01,$98,$ef,$71,$06,$9f,$e8,$78,$0f,$96,$e1,$7f,$08,$91,$e6
-    .byte $6b,$1c,$85,$f2,$6c,$1b,$82,$f5,$65,$12,$8b,$fc,$62,$15,$8c,$fb
-    .byte $4d,$3a,$a3,$d4,$4a,$3d,$a4,$d3,$43,$34,$ad,$da,$44,$33,$aa,$dd
-    .byte $50,$27,$be,$c9,$57,$20,$b9,$ce,$5e,$29,$b0,$c7,$59,$2e,$b7,$c0
-    .byte $ed,$9a,$03,$74,$ea,$9d,$04,$73,$e3,$94,$0d,$7a,$e4,$93,$0a,$7d
-    .byte $f0,$87,$1e,$69,$f7,$80,$19,$6e,$fe,$89,$10,$67,$f9,$8e,$17,$60
-    .byte $d6,$a1,$38,$4f,$d1,$a6,$3f,$48,$d8,$af,$36,$41,$df,$a8,$31,$46
-    .byte $cb,$bc,$25,$52,$cc,$bb,$22,$55,$c5,$b2,$2b,$5c,$c2,$b5,$2c,$5b
-    .byte $9b,$ec,$75,$02,$9c,$eb,$72,$05,$95,$e2,$7b,$0c,$92,$e5,$7c,$0b
-    .byte $86,$f1,$68,$1f,$81,$f6,$6f,$18,$88,$ff,$66,$11,$8f,$f8,$61,$16
-    .byte $a0,$d7,$4e,$39,$a7,$d0,$49,$3e,$ae,$d9,$40,$37,$a9,$de,$47,$30
-    .byte $bd,$ca,$53,$24,$ba,$cd,$54,$23,$b3,$c4,$5d,$2a,$b4,$c3,$5a,$2d
-
 stream_cmd:
     sta ss_last_cmd
     pha
@@ -4593,11 +4544,14 @@ ss_idle_done:
 stream_cleanup:
     lda stream_owned
     beq ss_clean_done
+    lda direct_bind_attempted
+    beq direct_abort
     lda #$3b
     jsr stream_cmd
     bcs ss_clean_fail
     cmp #0
     bne ss_clean_fail
+direct_abort:
     lda #$34
     jsr stream_cmd
     bcs ss_clean_fail
