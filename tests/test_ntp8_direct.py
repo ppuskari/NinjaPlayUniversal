@@ -3,6 +3,7 @@ import pathlib,sys,zlib
 from collections import deque
 import test_ntp8_file as base
 from test_ntp8_stream import StreamMemory
+from test_ntp8_aux import AuxMemory
 class DirectMemory(StreamMemory):
     def __init__(self,program,song,bad_reply=False,**kw):
         super().__init__(program,song,**kw)
@@ -43,6 +44,10 @@ class DirectMemory(StreamMemory):
         if a==0xc0b4 and v==0x34:
             super().__setitem__(a,v);self.opened=False;return
         super().__setitem__(a,v)
+class DirectAuxMemory(DirectMemory,AuxMemory):
+    def __setitem__(self,a,v):
+        super().__setitem__(a,v)
+        if a==0xc0ca and v==0x10:self.opened=False
 base.Memory=DirectMemory
 program=pathlib.Path(sys.argv[1]).read_bytes()
 song=pathlib.Path(sys.argv[2]).read_bytes()
@@ -73,4 +78,19 @@ if length>65536:
     v=base.run(program,bytes(shift),direct=True)
     assert v.descriptors[0]==(0,start+65280,second,start,1)
     assert v.acks>0 and not v.owned
+if length>65536:
+    # Seventeen patterns force the AUX cache. Exercise transition to slot 16.
+    header=bytearray(song[:start-1024-1]);header[7]=17;header[8]=2
+    pattern=bytearray(song[start-1024:start])
+    first=bytearray(pattern);first[6*16+2:6*16+4]=bytes((13,0))
+    cache_song=bytes(header)+bytes((0,16))+bytes(first)+bytes(15*1024)+bytes(pattern)+song[start:]
+    base.Memory=DirectAuxMemory
+    aux=base.run(program,cache_song,direct=True,keys=(0xc1,0xd9,0xb4,0x8d,0xd9))
+    assert aux.acks>0 and aux.active_moves>0 and aux.descriptors and not aux.owned
+    assert aux.bank==0 and aux.c3==128 and not aux.playback_reads
+    assert not any(x in (0xc8,0xd1,0xca,0xce,0xcc) for x in aux.mli)
+    assert aux.aux[1][0x4000:0x4400]==first
+    assert aux.aux[1][0x8000:0x8400]==pattern
+    base.Memory=DirectMemory
+    print("PASS M6D 17-pattern AUX preload and native prefetch without source reads during playback")
 print("PASS M6D assembled player: direct source snapshot, no host file MLI, resident/streamed descriptors, CRC bind, cleanup, short reply rejection")
