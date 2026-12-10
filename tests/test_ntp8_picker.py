@@ -9,6 +9,7 @@ class PickerMixin:
         self.ram[0xbf98]=0xb3
         self.dir_index=0;self.folder="";self.catalog=[]
         self.loads=[];self.dir_opens=[];self.seeks=[]
+        self.wave_checks=[];self.phases=[];self.wave_pending=None
         self.stop_first=stop_first
         self.files={"ELYSIUM.NTP":song,"LIVININS.NTP":song,"NTP/ALPHA.NTP":song}
     def __getitem__(self,a):
@@ -22,10 +23,29 @@ class PickerMixin:
         if a==0xc010 and self.handler is not None:
             self.stop_first=False
             return
-        if a==0xc0b4 and v in (0x41,0x40,0x2b,0x23,0x24,0x3d):
+        if a==0xc0b4 and v in (0x41,0x40,0x2b,0x23,0x24,0x3d,0x42,0x43,0x44,0x45):
             self.commands.append(v);self.seq=(self.seq+1)&255;self.rc=0
             self.reply.clear()
             if v==0x41:self.rc=0x57
+            elif v==0x42:self.rc=0x58
+            elif v==0x43:
+                assert self.path_armed and len(self.path_bytes)==7
+                assert self.owned and self.scanned and not self.bound
+                off=int.from_bytes(self.path_bytes[:3],'little')
+                length=int.from_bytes(self.path_bytes[3:6],'little')
+                mode=self.path_bytes[6]
+                assert 0<length<=self.size-off and mode in (0,1)
+                self.wave_pending=(off,length,mode)
+                self.wave_checks.append(self.wave_pending)
+                self.path_armed=False
+            elif v==0x44:
+                off,length,mode=self.wave_pending
+                data=self.staged[off:off+length]
+                self.rc=0x54 if (all(data) if mode else length>=8 and data[-8:]==bytes(8)) else 0xf2
+                self.wave_pending=None
+            elif v==0x45:
+                assert self.owned and self.scanned
+                self.phases.append(int.from_bytes(self.args,'little'))
             elif v==0x40:
                 assert self.path_armed
                 self.folder=self.path_bytes.rstrip(b'\0').decode()
@@ -71,6 +91,9 @@ assert m.acks>0 and len(m.descriptors)>=6
 assert m.via[0]["deadline"] is None and not m.via[0]["ifr"]&64
 assert m.via[0]["latch"]==0x1234 and m.via[0]["ier"]==0x20 and m.via[0]["acr"]==5
 assert not m.playback_reads
+assert m.phases==[1,2,3]*2,m.phases
+assert m.wave_checks and len(m.wave_checks)%2==0
+assert m.wave_checks[:len(m.wave_checks)//2]==m.wave_checks[len(m.wave_checks)//2:]
 j=run(["4","D","J","Q"])
 assert j.loads==["ELYSIUM.NTP","LIVININS.NTP"],j.loads
 assert j.mli==m.mli and j.descriptors==m.descriptors and j.acks==m.acks
@@ -88,4 +111,14 @@ stale=run(["4","D",0x8d,"Q"],stale=True)
 assert not stale.writes and not stale.vwrites and not stale.owned
 t=run(["T","4","D",0x8d,"Q"],stale=True)
 assert t.acks>0 and not t.owned
+# Mutate loop content while preserving a valid source CRC in the model.
+start=9+1+12+15*song[6]+1+1024
+length=int.from_bytes(song[23:26],'little')
+second=start+length
+assert (second,280,1) in m.wave_checks,m.wave_checks
+corrupt=bytearray(song);corrupt[second+20]=0
+bad=base.run(p,bytes(corrupt),direct=True,keys=(0xb4,0xc4,0x8d,0xd1))
+assert not bad.writes and not bad.vwrites and not bad.owned and not bad.bound
+assert bad.phases==[1],bad.phases
+print("PASS M6D A3 MCU predicates, exact 24-bit loop extent and malformed sample refusal before DOC write")
 print("PASS M6D A2 picker: immediate play, two consecutive leases/timer restores, folder navigation, sequential jukebox, ESC cancels, refused bind/short read/busy timer, explicit stale override")
