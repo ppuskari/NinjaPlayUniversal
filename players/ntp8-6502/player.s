@@ -166,7 +166,7 @@ start:
     beq stream_alloc
     jsr stream_stage_file
     bcc :+
-    PRINT stream_error_msg
+    jsr stream_failure_report
     jmp quit
 :
     ldx via_side
@@ -2404,6 +2404,7 @@ close_format:
 :
 format_error:
     PRINT format_msg
+    jsr format_failure_report
     sec
     rts
 disk_error:
@@ -4276,6 +4277,8 @@ svw_bad:
 
 ; Slot 3 media ABI. Keep the selected DOC slot separate.
 stream_stage_file:
+    lda #0
+    sta ss_last_cmd
     lda slot_offset
     cmp #$30
     bne :+
@@ -4471,6 +4474,7 @@ ss_crc_next:
     bne ss_crc_bit
     rts
 stream_cmd:
+    sta ss_last_cmd
     pha
     jsr ss_idle
     bcc :+
@@ -4648,6 +4652,54 @@ ss_index: .byte 0
 ss_left_mid: .byte 0
 ss_seq: .byte 0
 stream_error_msg: .byte "STREAM STAGE/BIND FAILED.",13,0
+ss_last_cmd: .byte 0
+ss_report: .byte 0,0,0,0,0,0
+ss_diag_msg: .byte "CMD/FLAGS/SEQ/ACK/RC/CAP: ",0
+fmt_diag_msg: .byte "EOF(HML)/INST: ",0
+stream_failure_report:
+    ; Capture before any cleanup command overwrites the result.
+    lda ss_last_cmd
+    sta ss_report
+    lda SMB+3
+    sta ss_report+1
+    lda SMB+10
+    sta ss_report+2
+    lda SMB+11
+    sta ss_report+3
+    lda SMB+12
+    sta ss_report+4
+    ldx slot_offset
+    lda GLU+9,x
+    sta ss_report+5
+    PRINT stream_error_msg
+    PRINT ss_diag_msg
+    ldx #0
+ss_report_loop:
+    stx print_index
+    lda ss_report,x
+    jsr $fdda
+    lda #$a0
+    jsr COUT
+    ldx print_index
+    inx
+    cpx #6
+    bne ss_report_loop
+    lda #$8d
+    jmp COUT
+format_failure_report:
+    PRINT fmt_diag_msg
+    lda eof_size+2
+    jsr $fdda
+    lda eof_size+1
+    jsr $fdda
+    lda eof_size
+    jsr $fdda
+    lda #$a0
+    jsr COUT
+    lda upload_inst
+    jsr $fdda
+    lda #$8d
+    jmp COUT
 stream_release_msg: .byte "STREAM RELEASE FAILED. RESET CARD.",13,0
 stream_ready_msg: .byte "SDRAM DOC STREAM READY.",13,0
 stream_stage_msg: .byte "STAGING FILE IN SHARED SDRAM. ESC ABORTS.",13,0
