@@ -11,8 +11,9 @@ class PickerMixin:
         self.loads=[];self.dir_opens=[];self.seeks=[]
         self.wave_checks=[];self.phases=[];self.wave_pending=None
         self.copy_checks=[];self.copy_pending=None;self.copy_fail=copy_fail
+        self.host_diag=[]
         self.stop_first=stop_first
-        self.files={"ELYSIUM.NTP":song,"LIVININS.NTP":song,"NTP/ALPHA.NTP":song}
+        self.files={"ELYSIUM.NTP":song,"LIVININS.NTP":song,"NTP/ALPHA#D50008":song}
     def __getitem__(self,a):
         if a==0xc000 and self.handler is not None:
             return 0x9b if self.stop_first and len(self.loads)==1 and self.acks>=2 else 0
@@ -24,7 +25,7 @@ class PickerMixin:
         if a==0xc010 and self.handler is not None:
             self.stop_first=False
             return
-        if a==0xc0b4 and v in (0x41,0x40,0x2b,0x23,0x24,0x3d,0x42,0x43,0x44,0x45,0x46,0x47,0x48):
+        if a==0xc0b4 and v in (0x41,0x40,0x2b,0x23,0x24,0x3d,0x42,0x43,0x44,0x45,0x46,0x47,0x48,0x49,0x4a):
             self.commands.append(v);self.seq=(self.seq+1)&255;self.rc=0
             self.reply.clear()
             if v==0x41:self.rc=0x57
@@ -44,6 +45,8 @@ class PickerMixin:
                 data=self.staged[off:off+length]
                 self.rc=0x54 if (all(data) if mode else length>=8 and data[-8:]==bytes(8)) else 0xf2
                 self.wave_pending=None
+            elif v==0x49:self.rc=0x5a
+            elif v==0x4a:self.host_diag.append(tuple(self.args))
             elif v==0x46:self.rc=0x59
             elif v==0x47:
                 assert self.path_armed and len(self.path_bytes)==7
@@ -69,7 +72,7 @@ class PickerMixin:
                 self.folder=self.path_bytes.rstrip(b'\0').decode()
                 self.dir_opens.append(self.folder)
                 self.catalog=([(1,"NTP"),(0,"ELYSIUM.NTP"),(0,"LIVININS.NTP")]
-                    if self.folder=="" else [(0,"ALPHA.NTP")] if self.folder=="NTP" else [])
+                    if self.folder=="" else [(0,"ALPHA#D50008")] if self.folder=="NTP" else [])
                 self.path_armed=False;self.dir_index=0
             elif v==0x2b:
                 assert self.path_armed and len(self.path_bytes)==2
@@ -118,7 +121,8 @@ assert j.mli==m.mli and j.descriptors==m.descriptors and j.acks==m.acks
 s=run(["4","D","J","Q"],stop_first=True)
 assert s.loads==["ELYSIUM.NTP"] and not s.owned
 n=run(["4",0x8d,0x8d,"B","Q"])
-assert n.loads==["NTP/ALPHA.NTP"] and n.dir_opens==["","NTP",""]
+assert n.loads==["NTP/ALPHA#D50008"] and n.dir_opens==["","NTP",""]
+assert not n.host_diag,n.host_diag
 b=run(["4","D",0x8d,"Q"],bind_fail=True)
 assert not b.owned and not b.writes and not b.vwrites
 x=run(["4","D",0x8d,"Q"],bad_reply=True)
@@ -163,6 +167,8 @@ if song[6]==3:
     failed=run(["M","4","D",0x8d,"Q"],copy_fail=True)
     assert not failed.owned and not failed.bound and not failed.enabled and not failed.acks
     assert failed.copy_checks and not failed.descriptors
+    assert failed.host_diag and failed.host_diag[0][0]==7 and failed.host_diag[0][2:]==(0x48,0xf2),failed.host_diag
+    assert not copied.host_diag,copied.host_diag
     print("PASS A4 opt-in MCU resident copy and abort before timer on failed verification")
 print("PASS M6D A3 MCU predicates, exact 24-bit loop extent and malformed sample refusal before DOC write")
 print("PASS M6D A2 picker: immediate play, two consecutive leases/timer restores, folder navigation, sequential jukebox, ESC cancels, refused bind/short read/busy timer, explicit stale override")
