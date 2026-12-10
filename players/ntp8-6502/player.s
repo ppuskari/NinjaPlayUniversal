@@ -111,6 +111,11 @@ ready:
     bcs picker_missing
     cmp #$57
     bne picker_missing
+    lda #$42
+    jsr stream_cmd
+    bcs picker_missing
+    cmp #$58
+    bne picker_missing
     jmp browser_open
 picker_missing:
     PRINT picker_required
@@ -332,6 +337,8 @@ next_upload_inst:
 upload_chunk_jump:
     jmp upload_chunk
 all_uploaded:
+    lda #3
+    jsr phase_marker
     lda cache_mode
     beq close_before_play
     lda aux_active
@@ -1200,7 +1207,7 @@ pending: .byte 0
 timeout: .byte 0
 cleanup_timeout: .byte 0
 allow_stale: .byte 0
-prompt: .byte 13,"NINJAPLAY M6D A2 - 80 COL SD LIBRARY",13,"SHARED: DOC VOICES/SAMPLES REPLACED ON PLAY.",13,"A=AUX PREFETCH B=AUX DEMAND T=STALE T1 OPT-IN",13,"SELECT DOC/MB SLOT 1-7: ",0
+prompt: .byte 13,"NINJAPLAY M6D A3 - 80 COL SD LIBRARY",13,"SHARED: DOC VOICES/SAMPLES REPLACED ON PLAY.",13,"A=AUX PREFETCH B=AUX DEMAND T=STALE T1 OPT-IN",13,"SELECT DOC/MB SLOT 1-7: ",0
 stale_allowed: .byte 0
 busy_msg: .byte "NO IDLE-LOOKING T1. CHECK MB IOSEL.",13,0
 stale_msg: .byte "STALE T1 OVERRIDE ENABLED. NO OTHER TIMER USER.",13,0
@@ -2368,12 +2375,17 @@ capability_ok:
     bne :+
     jmp close_format
 :
-    ; Validate resident sample bytes; stream sample bounds were checked
-    ; by the header parser. Loop data is checked before staging as well.
+    ; Host parser/score validation stays authoritative. The MCU checks
+    ; byte predicates on the same CRC-verified snapshot before any DOC write.
+    lda #1
+    jsr phase_marker
     jsr validate_sample_stream
     bcc :+
+    jsr stream_failure_report
     jmp close_format
 :
+    lda #2
+    jsr phase_marker
     lda stream_required
     beq :+
     PRINT loaded_msg
@@ -2758,8 +2770,7 @@ extent_check:
     sta file_total+2
     ldy #1
 sum_samples:
-    lda stream_required
-    beq :+
+    ; Compute checked absolute payload starts for all instruments.
     jsr stream_extent
     bcc :+
     jmp invalid
@@ -3211,95 +3222,116 @@ read_chunk:
 validate_sample_stream:
     lda #1
     sta upload_inst
-validate_stream_inst:
+wave_next:
     ldy upload_inst
-    lda stream_required
-    beq validate_resident_sample
     lda inst_kind,y
-    and #8
-    beq :+
-    jsr stream_validate_wave
-    bcc validate_skip_stream
-    jmp stream_invalid
-validate_skip_stream:
-    jmp next_stream_inst
+    cmp #8
+    bne :+
+    jmp wave_advance
 :
-    jsr stream_seek_sample
-    bcc :+
-    jmp stream_invalid
-:
-    ldy upload_inst
-validate_resident_sample:
-    lda inst_len_hi,y
-    sta pages_left
-    lda inst_len_lo,y
-    sta tail_count
-    lda inst_kind,y
+    ; Type 9 checks the entire prefix through loop end. Other types
+    ; check either the full payload (ideal) or the final 8 stop bytes.
+    cmp #9
+    beq wave_loop
     and #4
-    sta ideal_wave
-    lda #0
-    sta zero_run
-validate_stream_chunk:
-    lda pages_left
-    beq validate_partial
-    lda #0
-    beq validate_set
-validate_partial:
-    lda tail_count
-validate_set:
-    sta chunk_limit
-    jsr read_chunk
-    bcs stream_invalid
-    ldy #0
-validate_sample_byte:
-    lda STAGE,y
-    bne nonzero_sample
-    lda ideal_wave
-    bne stream_invalid
-    lda zero_run
-    cmp #8
-    beq sample_next
-    inc zero_run
-    bne sample_next
-nonzero_sample:
-    lda #0
-    sta zero_run
-sample_next:
-    iny
-    cpy chunk_limit
-    bne validate_sample_byte
-    lda chunk_limit
-    bne validate_stream_end
-    dec pages_left
-    bne validate_stream_chunk
-    lda tail_count
-    bne validate_stream_chunk
-validate_stream_end:
-    lda ideal_wave
-    bne next_stream_inst
-    lda zero_run
-    cmp #8
-    bne stream_invalid
-next_stream_inst:
-    lda upload_inst
-    cmp song+6
-    beq stream_valid
-    inc upload_inst
-    jmp validate_stream_inst
-stream_invalid:
+    beq :+
+    lda #1
+:
+    sta wave_request+6
+    lda inst_len_lo,y
+    sta wave_request+3
+    lda inst_len_hi,y
+    sta wave_request+4
+    lda stream_len_hi,y
+    sta wave_request+5
+    jmp wave_start
+wave_loop:
+    lda #1
+    sta wave_request+6
+    sec
+    lda stream_end_lo,y
+    sbc stream_pos_lo,y
+    sta wave_request+3
+    lda stream_end_mid,y
+    sbc stream_pos_mid,y
+    sta wave_request+4
+    lda stream_end_hi,y
+    sbc stream_pos_hi,y
+    sta wave_request+5
+    bcc wave_bad
+wave_start:
+    lda stream_pos_lo,y
+    sta wave_request
+    lda stream_pos_mid,y
+    sta wave_request+1
+    lda stream_pos_hi,y
+    sta wave_request+2
+    jsr wave_send
+    bcs wave_bad
+wave_poll:
+    lda #$44
+    jsr stream_cmd
+    bcs wave_bad
+    cmp #$54
+    beq wave_advance
+    cmp #0
+    bne wave_bad
+    lda KBD
+    bpl wave_poll
+    bit KBDSTRB
+    and #$7f
+    cmp #$1b
+    bne wave_poll
+wave_bad:
     sec
     rts
-stream_valid:
+wave_advance:
+    lda upload_inst
+    cmp song+6
+    beq wave_ok
+    inc upload_inst
+    jmp wave_next
+wave_ok:
     clc
     rts
+wave_send:
+    lda #$21
+    jsr stream_cmd
+    bcs wave_bad
+    cmp #0
+    bne wave_bad
+    ldx #0
+wave_send_byte:
+    lda SMB+3
+    and #2
+    beq wave_bad
+    lda wave_request,x
+    sta SMB+5
+    inx
+    cpx #7
+    bne wave_send_byte
+    lda #$43
+    jsr stream_cmd
+    bcs wave_bad
+    cmp #0
+    bne wave_bad
+    clc
+    rts
+wave_request: .res 7,0
+phase_marker:
+    sta SMB+8
+    lda #0
+    sta SMB+9
+    sta SMB+10
+    sta SMB+11
+    lda #$45
+    jmp stream_cmd
 score_lo: .byte 0
 score_hi: .byte 0
 file_total: .byte 0,0,0
 pattern_end_lo: .byte 0
 pattern_end_hi: .byte 0
 file_open: .byte 0
-ideal_wave: .byte 0
-zero_run: .byte 0
 
 needs_retarget: .byte 0
 assist_active: .byte 0
@@ -4149,6 +4181,8 @@ SMB=$C0B0
 stream_validate_inst:
     sty upload_inst
     stx header_offset
+    lda stream_required
+    beq sv_bad
     lda inst_kind,y
     cmp #8
     beq sv_kind
@@ -4287,52 +4321,6 @@ stream_seek_sample:
     rts
 ; Type9 has no zero stop markers through its declared loop end. Type8
 ; preserves native one-shot zero semantics. Validate before any DOC write.
-stream_validate_wave:
-    lda inst_kind,y
-    cmp #9
-    beq :+
-    clc
-    rts
-:
-    jsr stream_seek_sample
-    bcs svw_bad
-svw_next:
-    ldy upload_inst
-    sec
-    lda stream_end_lo,y
-    sbc file_pos
-    sta chunk_limit
-    lda stream_end_mid,y
-    sbc file_pos+1
-    sta ss_left_mid
-    lda stream_end_hi,y
-    sbc file_pos+2
-    ora ss_left_mid
-    bne svw_full
-    lda chunk_limit
-    beq svw_ok
-    bne svw_read
-svw_full:
-    lda #0
-    sta chunk_limit
-svw_read:
-    jsr read_chunk
-    bcs svw_bad
-    ldy #0
-svw_byte:
-    lda STAGE,y
-    beq svw_bad
-    iny
-    cpy chunk_limit
-    bne svw_byte
-    jmp svw_next
-svw_ok:
-    clc
-    rts
-svw_bad:
-    sec
-    rts
-
 ; Slot 3 media ABI. Keep the selected DOC slot separate.
 direct_open:
     lda slot_offset
@@ -4794,7 +4782,7 @@ browser_idx: .byte 0
 browser_len: .byte 0
 browser_pos: .byte 0
 play_finished: .byte 0
-picker_required: .byte "M6D A2 MCU REQUIRED.",13,0
+picker_required: .byte "M6D A3 MCU REQUIRED.",13,0
 picker_title: .byte "NINJAPLAY UNIVERSAL - SD NTP LIBRARY",13,"FOLDER: /",0
 picker_help: .byte 13,"U/D OR ARROWS  RETURN PLAY/OPEN  J JUKEBOX",13,"F/G PAGE  B PARENT  L RELOAD  Q QUIT",13,0
 picker_error: .byte 13,"DIRECTORY ERROR. L RELOAD OR B PARENT.",13,0
