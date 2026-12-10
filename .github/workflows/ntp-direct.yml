@@ -1,7 +1,7 @@
 name: M6D direct SD player
 on:
   push:
-    branches: ['petar/m6d-direct-picker-a2']
+    branches: ['petar/m6d-direct-preflight-a3']
   workflow_dispatch:
 jobs:
   direct:
@@ -20,7 +20,7 @@ jobs:
       - run: python tests/test_ntp8_picker.py build-direct/NTP8.SYSTEM build-direct/STREAM.MIX.NTP
       - uses: actions/upload-artifact@v4
         with:
-          name: NTP8-M6D-DIRECT-PICKER-A2
+          name: NTP8-M6D-DIRECT-PREFLIGHT-A3
           path: |
             build-direct/NTP8.SYSTEM
             build-direct/player.map
