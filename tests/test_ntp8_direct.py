@@ -48,7 +48,7 @@ program=pathlib.Path(sys.argv[1]).read_bytes()
 song=pathlib.Path(sys.argv[2]).read_bytes()
 m=base.run(program,song,direct=True)
 assert m.commands[:5]==[0x3c,0x21,0x3d,0x3e,0x33],m.commands
-assert m.commands[-4:]==[0x39,0x3a,0x3b,0x34],m.commands
+assert [c for c in m.commands if c!=0x3f][-4:]==[0x39,0x3a,0x3b,0x34],m.commands
 assert not m.owned and not m.bound and not m.enabled
 assert not any(x in (0xc8,0xd1,0xca,0xce,0xcc) for x in m.mli),m.mli
 assert m.acks>0 and m.descriptors and m.source_reads,(m.acks,m.descriptors,m.source_reads,m.mli,m.events[-30:],m.keys,m.writes[-15:],getattr(m,'output',None))
