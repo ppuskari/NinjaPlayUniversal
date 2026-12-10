@@ -581,6 +581,14 @@ start_note:
     sta sounding,x
     lda note
     sta last_note,x
+    lda #0
+    sta stream_note_offset,x
+    lda effect
+    cmp #9
+    bne :+
+    lda stream_offset_mem,x
+    sta stream_note_offset,x
+:
     jsr note_period
     jsr write_freq
 restart_voice:
@@ -1478,6 +1486,14 @@ fx_done:
 setup_effect:
     ldx track
     lda effect
+    cmp #9
+    bne :+
+    lda parameter
+    beq setup_offset_done
+    sta stream_offset_mem,x
+setup_offset_done:
+    rts
+:
     cmp #1
     beq save_slide
     cmp #2
@@ -2852,13 +2868,6 @@ cell_pair_ok:
     jsr get_byte
     sta effect
     jsr get_byte
-    ldx effect
-    cpx #9
-    bne :+
-    ldx stream_required
-    beq :+
-    jmp invalid
-:
     ldx effect
     bne long_skip_50
     jmp arpeggio_check
@@ -4623,17 +4632,40 @@ stream_restart:
     ldx track
     lda sounding,x
     sta stream_instrument
-    ldy #$e8
+    ; 9xx starts xx*256 bytes into the original sample. The immutable
+    ; end and repeat addresses are retained. Never arm an invalid cursor.
+    lda stream_note_offset,x
     ldx stream_instrument
+    clc
+    adc stream_pos_mid,x
+    sta stream_start_mid
+    lda stream_pos_hi,x
+    adc #0
+    sta stream_start_hi
+    bcs stream_offset_silent
+    cmp stream_end_hi,x
+    bcc stream_offset_ok
+    bne stream_offset_silent
+    lda stream_start_mid
+    cmp stream_end_mid,x
+    bcc stream_offset_ok
+    bne stream_offset_silent
+    lda stream_pos_lo,x
+    cmp stream_end_lo,x
+    bcc stream_offset_ok
+stream_offset_silent:
+    ; Both oscillators already halted; old descriptor already disarmed.
+    ; A note beyond its playable extent is silent, not a lease fault.
+    rts
+stream_offset_ok:
+    ldy #$e8
     lda stream_pos_lo,x
     jsr doc_write
     iny
-    ldx stream_instrument
-    lda stream_pos_mid,x
+    lda stream_start_mid
     jsr doc_write
     iny
-    ldx stream_instrument
-    lda stream_pos_hi,x
+    lda stream_start_hi
     jsr doc_write
     iny
     ldx stream_instrument
@@ -4697,6 +4729,10 @@ stream_restart:
     asl
     asl
     jmp doc_write
+stream_offset_mem: .res 4,0
+stream_note_offset: .res 4,0
+stream_start_mid: .byte 0
+stream_start_hi: .byte 0
 stream_len_hi: .res 32,0
 stream_pos_lo: .res 32,0
 stream_pos_mid: .res 32,0
