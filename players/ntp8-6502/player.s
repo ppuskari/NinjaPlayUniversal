@@ -14,21 +14,25 @@ PATSTAGE = $AC00
 PATCACHE = $6c00
 IOBUF = $B000
 .macro PRINT msg
-    .local loop, done
-    ldx #0
-loop:
-    lda msg,x
-    beq done
-    ora #$80
-    stx print_index
-    jsr COUT
-    ldx print_index
-    inx
-    bne loop
-done:
+    lda #<msg
+    ldx #>msg
+    jsr print_z
 .endmacro
 entry:
     cld
+    ; Same display setup as A2MEDIA: native IIe/IIgs or configured Videx III.
+    lda $bf98
+    bpl browser_videx
+    sta $c00a
+    jsr $c300
+    lda #$92
+    jsr COUT
+    jmp browser_setup
+browser_videx:
+    bit $cfff
+    lda #$8c
+    jsr $c300
+browser_setup:
     PRINT prompt
 choose:
     lda KBD
@@ -47,6 +51,13 @@ choose:
     beq aux_demand_choose
     cmp #'b'
     beq aux_demand_choose
+    cmp #'T'
+    bne :+
+    lda #1
+    sta stale_allowed
+    PRINT stale_msg
+    jmp choose
+:
     cmp #'1'
     bcc choose
     cmp #'8'
@@ -95,9 +106,22 @@ aux_confirm_mode:
     jsr aux_consent
     jmp choose
 ready:
+    lda #$41
+    jsr stream_cmd
+    bcs picker_missing
+    cmp #$57
+    bne picker_missing
+    jmp browser_open
+picker_missing:
+    PRINT picker_required
+    jmp quit
+play_selected:
+    jsr reset_song
+    PRINT chosen_msg
+    jsr print_path
     jsr load_song
     bcc :+
-    jmp quit
+    jmp song_return
 :
     ; Shared exposes VIA IOSEL and DOC DEVSEL. User must configure both.
     lda slot_offset
@@ -122,7 +146,10 @@ ready:
     ; Both clean candidates unavailable. A masked T1 flag with ACR
     ; bits 6/7 clear may be a stale one-shot or a polling user's flag.
     ; Never reclaim a running/free-run or interrupt-enabled timer.
-    lda #1
+    lda stale_allowed
+    bne :+
+    jmp no_timer
+:
     sta allow_stale
     ldx #0
     jsr probe_timer
@@ -133,28 +160,8 @@ ready:
     jmp no_timer
 choose_timer:
     stx via_side
-    cpx #0
-    bne right_timer
-    PRINT left_msg
-    jmp consent
-right_timer:
-    PRINT right_msg
-consent:
-    lda allow_stale
-    beq :+
-    PRINT stale_msg
-:
-    PRINT warning
-confirm:
-    lda KBD
-    bpl confirm
-    bit KBDSTRB
-    and #$7f
-    cmp #'Y'
-    beq start
-    cmp #'y'
-    beq start
-    jmp quit
+    ; Selecting a song is playback consent. Stale-timer override is
+    ; explicit once at setup, never silently inferred from selection.
 start:
     ; Recheck candidate immediately before allocation; no writes if occupied.
     ldx via_side
@@ -167,7 +174,7 @@ start:
     jsr stream_stage_file
     bcc :+
     jsr stream_failure_report
-    jmp quit
+    jmp song_return
 :
     ldx via_side
     jsr probe_timer
@@ -396,6 +403,10 @@ clear_tracks:
     sta delay_count,x
     sta delayed_note,x
     sta last_note,x
+    sta stream_offset_mem,x
+    sta stream_note_offset,x
+    sta tr_fx,x
+    sta tr_param,x
     dex
     bpl clear_tracks
     lda #6
@@ -696,7 +707,7 @@ no_tempo_change:
     bne long_skip_8
     jmp wait_row
 long_skip_8:
-    jmp stop
+    jmp song_finished
 wait_row:
     lda #0
     sta arp_phase
@@ -783,7 +794,7 @@ seek_order:
     lda order_index
     cmp song+8
     bcc seek_valid
-    jmp stop
+    jmp song_finished
 seek_valid:
     jsr select_pattern
     bcc :+
@@ -795,6 +806,9 @@ cache_failed:
     jmp stop
 upload_failed:
     PRINT upload_error_msg
+song_finished:
+    lda #1
+    sta play_finished
 stop:
     ldx slot_offset
     lda #$05
@@ -822,7 +836,11 @@ assist_disabled:
     jsr MLI
     .byte $41
     .word dealloc_params
-    bcc stopped
+    bcs :+
+    lda #0
+    sta allocated
+    jmp stopped
+:
     PRINT dealloc_failed_msg
     ; Handler remains registered: do not leave or overwrite our program.
 reset_required:
@@ -841,24 +859,46 @@ stopped:
     beq :+
     jsr aux_report
 :
-    jmp quit
+    lda cleanup_timeout
+    beq song_return
+    lda #0
+    sta play_finished
+    jmp song_return
 no_timer:
     PRINT busy_msg
-    jmp quit
+    jmp song_return
 alloc_failed:
     PRINT alloc_msg
-    jmp quit
+    jmp song_return
 no_doc:
     PRINT missing
+    jmp choose
+song_return:
+    jsr stream_cleanup
+    lda stream_owned
+    beq :+
+    jmp reset_required
+:
+    jsr close_file
+    jsr release_memory
+    lda play_finished
+    bne :+
+    lda #0
+    sta browser_juke
+:
+    jmp browser_resume
 quit:
     jsr stream_cleanup
-    lda file_open
-    beq :+
-    jsr close_file
-:
-    PRINT press_key
-    jsr key
     jsr release_memory
+    lda SMB
+    cmp #'M'
+    bne :+
+    lda SMB+1
+    cmp #'B'
+    bne :+
+    lda #$24
+    jsr stream_cmd
+:
     jsr MLI
     .byte $65
     .word quit_params
@@ -1036,6 +1076,16 @@ tick_poll:
     and #$7f
     cmp #$1b
     beq tick_abort
+    and #$df
+    cmp #'S'
+    beq tick_abort
+    cmp #'N'
+    bne tick_test
+    lda browser_juke
+    beq tick_test
+    lda #1
+    sta play_finished
+    bne tick_abort
 tick_test:
     lda pending
     bne tick_ready
@@ -1150,17 +1200,15 @@ pending: .byte 0
 timeout: .byte 0
 cleanup_timeout: .byte 0
 allow_stale: .byte 0
-prompt: .byte 13,"NINJAPLAY M6B-AUX - SLOT 1-7",13,"A=AUX PREFETCH, B=AUX DEMAND",13,0
-warning: .byte "SHARED; MB IOSEL + DEVSEL SAME SLOT.",13,"STOPS ALL DOC VOICES; OVERWRITES SAMPLE RAM.",13,"RESERVES CANDIDATE T1. NO OTHER TIMER USER.",13,"Y TO PLAY:",13,0
-left_msg: .byte "LEFT T1 CANDIDATE.",13,0
-right_msg: .byte "RIGHT T1 CANDIDATE.",13,0
+prompt: .byte 13,"NINJAPLAY M6D A2 - 80 COL SD LIBRARY",13,"SHARED: DOC VOICES/SAMPLES REPLACED ON PLAY.",13,"A=AUX PREFETCH B=AUX DEMAND T=STALE T1 OPT-IN",13,"SELECT DOC/MB SLOT 1-7: ",0
+stale_allowed: .byte 0
 busy_msg: .byte "NO IDLE-LOOKING T1. CHECK MB IOSEL.",13,0
-stale_msg: .byte "MASKED T1 FLAG. MAY BE STALE OR POLLED.",13,"CONFIRM ONLY IF NO OTHER TIMER USER.",13,0
+stale_msg: .byte "STALE T1 OVERRIDE ENABLED. NO OTHER TIMER USER.",13,0
 cleanup_msg: .byte "T1 CLEANUP TIMEOUT; IRQ DISABLED.",13,0
 alloc_msg: .byte "PRODOS IRQ ALLOCATION FAILED.",13,0
 timeout_msg: .byte "VIA IRQ TIMEOUT. CHECK SHARED/IOSEL.",13,0
 dealloc_failed_msg: .byte "IRQ DEALLOCATION FAILED. RESET REQUIRED.",13,0
-playing_msg: .byte "PLAYING NTP. ESC STOPS.",13,0
+playing_msg: .byte "PLAYING. ESC/S STOP, N NEXT (JUKE).",13,0
 missing: .byte "NO DOC V1 MIRROR IN SHARED MODE.",13,0
 bad_read: .byte "DOC E1 READBACK FAILED.",13,0
 done_msg: .byte "DOC STOPPED.",13,0
@@ -2120,55 +2168,6 @@ key:
     and #$7f
     rts
 load_song:
-    PRINT file_prompt
-    lda #0
-    sta path
-path_loop:
-    jsr key
-    cmp #$1b
-    beq cancelled
-    cmp #13
-    beq path_done
-    cmp #8
-    beq backspace
-    cmp #$20
-    bcc path_loop
-    ldx path
-    cpx #64
-    bcs path_loop
-    cmp #'a'
-    bcc store_char
-    cmp #'z'+1
-    bcs store_char
-    and #$df
-store_char:
-    inx
-    sta path,x
-    stx path
-    ora #$80
-    jsr COUT
-    jmp path_loop
-backspace:
-    lda path
-    beq path_loop
-    dec path
-    lda #$88
-    jsr COUT
-    jmp path_loop
-cancelled:
-    sec
-    rts
-path_done:
-    lda #$8d
-    jsr COUT
-    lda path
-    bne path_ready
-    ldx default_path
-default_copy:
-    lda default_path,x
-    sta path,x
-    dex
-    bpl default_copy
 path_ready:
     jsr check_memory
     bcc :+
@@ -2998,7 +2997,7 @@ reserved: .byte 0
 last_error: .byte 0
 io_stage: .byte 0
 path: .res 65,0
-default_path: .byte 11,"ELYSIUM.NTP"
+; path is selected by browser
 open_params: .byte 3
     .word path,IOBUF
 file_ref: .byte 0
@@ -3015,14 +3014,12 @@ close_ref: .byte 0
 mark_params: .byte 2
 mark_ref: .byte 0
 mark_pos: .byte 0,0,0
-file_prompt: .byte "SD NTP PATH (RETURN = ELYSIUM.NTP):",13,0
-loaded_msg: .byte "NTP LOADED AND VALIDATED.",13,0
+ loaded_msg: .byte "NTP LOADED AND VALIDATED.",13,0
 mem_error: .byte "NOT ENOUGH FREE MAIN RAM.",13,0
 format_msg: .byte "UNSUPPORTED OR DAMAGED NTP FILE.",13,0
 io_msg: .byte "PRODOS MLI $",0
 io_code_msg: .byte " ERROR $",0
-press_key: .byte "PRESS ANY KEY TO RETURN.",13,0
-
+ 
 
 ; Direct A1 extension: bounded wait, fail on overflow. X=slot, Y unchanged.
 wait_transport:
@@ -4352,28 +4349,9 @@ direct_open:
     bcs direct_open_bad
     cmp #$56
     bne direct_open_bad
-    lda #$21
-    jsr stream_cmd
+    jsr send_path
     bcs direct_open_bad
-    cmp #0
-    bne direct_open_bad
-    ldy #1
-direct_path:
-    lda SMB+3
-    and #2
-    beq direct_open_bad
-    lda path,y
-    sta SMB+5
-    cpy path
-    beq direct_path_end
-    iny
-    bne direct_path
-direct_path_end:
-    lda SMB+3
-    and #2
-    beq direct_open_bad
     lda #0
-    sta SMB+5
     sta SMB+9
     sta SMB+10
     sta SMB+11
@@ -4389,6 +4367,32 @@ direct_path_end:
     jmp direct_loading
 direct_open_bad:
     sec
+    rts
+send_path:
+    lda #$21
+    jsr stream_cmd
+    bcs direct_open_bad
+    cmp #0
+    bne direct_open_bad
+    ldy #0
+    cpy path
+    beq direct_path_end
+direct_path:
+    iny
+    lda SMB+3
+    and #2
+    beq direct_open_bad
+    lda path,y
+    sta SMB+5
+    cpy path
+    bne direct_path
+direct_path_end:
+    lda SMB+3
+    and #2
+    beq direct_open_bad
+    lda #0
+    sta SMB+5
+    clc
     rts
 direct_loading:
     PRINT direct_stage_msg
@@ -4559,6 +4563,7 @@ direct_abort:
     bne ss_clean_fail
     lda #0
     sta stream_owned
+    sta direct_bind_attempted
 ss_clean_done:
     rts
 ss_clean_fail:
@@ -4756,3 +4761,497 @@ format_failure_report:
 stream_release_msg: .byte "STREAM RELEASE FAILED. RESET CARD.",13,0
 stream_ready_msg: .byte "SDRAM DOC STREAM READY.",13,0
 stream_stage_msg: .byte "STAGING FILE IN SHARED SDRAM. ESC ABORTS.",13,0
+
+; Shared print routine saves hundreds of bytes versus per-call inline loops.
+print_z:
+    sta print_z_load+1
+    stx print_z_load+2
+    ldx #0
+print_z_load:
+    lda $ffff,x
+    beq print_z_done
+    ora #$80
+    stx print_index
+    jsr COUT
+    ldx print_index
+    inx
+    bne print_z_load
+print_z_done:
+    rts
+
+; Browser records live in PATCACHE only while no song is active.
+; The MCU retains the sorted directory catalog while the native sequencer
+; owns SDRAM. Re-fetch the visible page on return instead of rescanning FAT.
+BROWSE_BUF = PATCACHE
+BROWSE_N = 12
+browser_dir: .res 65,0
+browser_page: .word 0
+browser_sel: .byte 0
+browser_count: .byte 0
+browser_end: .byte 0
+browser_juke: .byte 0
+browser_idx: .byte 0
+browser_len: .byte 0
+browser_pos: .byte 0
+play_finished: .byte 0
+picker_required: .byte "M6D A2 MCU REQUIRED.",13,0
+picker_title: .byte "NINJAPLAY UNIVERSAL - SD NTP LIBRARY",13,"FOLDER: /",0
+picker_help: .byte 13,"U/D OR ARROWS  RETURN PLAY/OPEN  J JUKEBOX",13,"F/G PAGE  B PARENT  L RELOAD  Q QUIT",13,0
+picker_error: .byte 13,"DIRECTORY ERROR. L RELOAD OR B PARENT.",13,0
+picker_empty: .byte "(NO NTP FILES OR FOLDERS)",13,0
+picker_wait: .byte "READING DIRECTORY...",13,0
+picker_pathlong: .byte "PATH TOO LONG.",13,0
+chosen_msg: .byte 13,"LOADING /",0
+
+reset_song:
+    lda #0
+    sta play_finished
+    sta aux_active
+    sta stream_fault
+    sta direct_bind_attempted
+    sta pending
+    sta timeout
+    sta cleanup_timeout
+    sta loop_remaining
+    sta pan_ctl
+    sta check_track
+    sta aux_hits
+    sta aux_hits+1
+    sta aux_misses
+    sta aux_misses+1
+    sta aux_idle_pages
+    sta aux_idle_pages+1
+    sta aux_backlog
+    sta aux_backlog+1
+    ldx #31
+reset_lengths:
+    sta stream_len_hi,x
+    dex
+    bpl reset_lengths
+    rts
+browser_open:
+    lda #0
+    sta browser_page
+    sta browser_page+1
+    sta browser_sel
+    sta browser_juke
+    jsr check_memory
+    bcc :+
+    PRINT mem_error
+    jmp quit
+:
+    ldx browser_dir
+copy_dir_to_path:
+    lda browser_dir,x
+    sta path,x
+    dex
+    bpl copy_dir_to_path
+    jsr send_path
+    bcc :+
+    jmp browser_failed
+:
+    lda #$40
+    jsr stream_cmd
+    bcc :+
+    jmp browser_failed
+:
+    cmp #0
+    beq :+
+    jmp browser_failed
+:
+    PRINT picker_wait
+    jmp browser_fetch
+; ARM then two byte offset. $EA means catalog scan is still running.
+browser_seek:
+    lda #$21
+    jsr stream_cmd
+    bcs browser_seek_bad
+    cmp #0
+    bne browser_seek_bad
+    lda SMB+3
+    and #2
+    beq browser_seek_bad
+    lda browser_page
+    sta SMB+5
+    lda SMB+3
+    and #2
+    beq browser_seek_bad
+    lda browser_page+1
+    sta SMB+5
+    lda #$2b
+    jsr stream_cmd
+    rts
+browser_seek_bad:
+    sec
+    rts
+browser_fetch:
+    jsr check_memory
+    bcc :+
+    PRINT mem_error
+    jmp quit
+:
+    lda #0
+    sta browser_count
+    sta browser_end
+browser_seek_retry:
+    jsr browser_seek
+    bcc :+
+    jmp browser_failed
+:
+    cmp #0
+    beq browser_fetch_next
+    cmp #$ea
+    bne browser_failed
+    lda KBD
+    bpl browser_seek_retry
+    bit KBDSTRB
+    and #$7f
+    cmp #$1b
+    bne browser_seek_retry
+    jmp browser_failed
+browser_fetch_next:
+    lda #$23
+    jsr stream_cmd
+    bcs browser_failed
+    cmp #$d0
+    beq browser_eof
+    cmp #0
+    bne browser_failed
+    jsr direct_reply_byte
+    bcs browser_failed
+    cmp #2
+    bcc browser_failed
+    cmp #65
+    bcs browser_failed
+    sta browser_len
+    ldx browser_count
+    jsr browser_addr
+    ldy #0
+browser_fetch_bytes:
+    jsr direct_reply_byte
+    bcs browser_failed
+browser_store:
+    sta BROWSE_BUF,y
+    iny
+    cpy browser_len
+    bne browser_fetch_bytes
+    lda #0
+browser_terminate:
+    sta BROWSE_BUF,y
+    inc browser_count
+    lda browser_count
+    cmp #BROWSE_N
+    bne browser_fetch_next
+    jmp browser_page_ready
+browser_eof:
+    lda #1
+    sta browser_end
+browser_page_ready:
+    lda browser_juke
+    bne browser_draw_or_juke
+    lda browser_count
+    beq browser_no_sel
+    cmp browser_sel
+    bcc browser_clamp
+    beq browser_clamp
+    bne browser_draw_or_juke
+browser_clamp:
+    sec
+    sbc #1
+    sta browser_sel
+    jmp browser_draw_or_juke
+browser_no_sel:
+    lda #0
+    sta browser_sel
+browser_draw_or_juke:
+    lda browser_juke
+    beq browser_draw
+    jmp browser_juke_pick
+browser_failed:
+    lda #0
+    sta browser_count
+    sta browser_juke
+    sta browser_sel
+    PRINT picker_error
+    jmp browser_keys
+
+; X = visible index, each row has 128 bytes (kind + name + zero).
+browser_addr:
+    txa
+    lsr
+    clc
+    adc #>BROWSE_BUF
+    sta browser_store+2
+    sta browser_read+2
+    sta browser_terminate+2
+    txa
+    and #1
+    beq :+
+    lda #$80
+:
+    sta browser_store+1
+    sta browser_read+1
+    sta browser_terminate+1
+    rts
+browser_read_byte:
+browser_read:
+    lda BROWSE_BUF,y
+    rts
+browser_draw:
+    lda #$8c
+    jsr COUT
+    PRINT picker_title
+    lda #0
+    sta browser_pos
+browser_print_dir:
+    ldx browser_pos
+    cpx browser_dir
+    beq browser_dir_done
+    inx
+    stx browser_pos
+    lda browser_dir,x
+    ora #$80
+    jsr COUT
+    jmp browser_print_dir
+browser_dir_done:
+    jsr browser_cr
+    lda #0
+    sta browser_idx
+    lda browser_count
+    bne browser_draw_row
+    PRINT picker_empty
+    jmp browser_draw_done
+browser_draw_row:
+    ldx browser_idx
+    cpx browser_sel
+    bne :+
+    lda #$be
+    bne :++
+:
+    lda #$a0
+:
+    jsr COUT
+    lda #$a0
+    jsr COUT
+    ldx browser_idx
+    jsr browser_addr
+    ldy #0
+    jsr browser_read_byte
+    sta browser_pos
+    lda #1
+    sta browser_len
+browser_print_name:
+    ldy browser_len
+    jsr browser_read_byte
+    beq browser_print_end
+    ora #$80
+    jsr COUT
+    inc browser_len
+    jmp browser_print_name
+browser_print_end:
+    lda browser_pos
+    beq :+
+    lda #$af
+    jsr COUT
+:
+    jsr browser_cr
+    inc browser_idx
+    lda browser_idx
+    cmp browser_count
+    bne browser_draw_row
+browser_draw_done:
+    PRINT picker_help
+browser_keys:
+    jsr key
+    cmp #13
+    bne :+
+    jmp browser_choose
+:
+    cmp #$1b
+    bne :+
+    jmp quit
+:
+    cmp #$0a
+    beq browser_down
+    cmp #$0b
+    beq browser_up
+    cmp #$08
+    beq browser_parent
+    and #$df
+    cmp #'Q'
+    bne :+
+    jmp quit
+:
+    cmp #'J'
+    beq browser_start_juke
+    cmp #'U'
+    beq browser_up
+    cmp #'D'
+    beq browser_down
+    cmp #'F'
+    beq browser_prev
+    cmp #'G'
+    beq browser_next
+    cmp #'B'
+    beq browser_parent
+    cmp #'L'
+    bne browser_keys
+    jmp browser_open
+browser_down:
+    lda browser_sel
+    clc
+    adc #1
+    cmp browser_count
+    bcs browser_keys
+    sta browser_sel
+    jmp browser_draw
+browser_up:
+    lda browser_sel
+    beq browser_keys
+    dec browser_sel
+    jmp browser_draw
+browser_prev:
+    lda browser_page
+    ora browser_page+1
+    beq browser_keys
+    sec
+    lda browser_page
+    sbc #BROWSE_N
+    sta browser_page
+    lda browser_page+1
+    sbc #0
+    sta browser_page+1
+    lda #0
+    sta browser_sel
+    jmp browser_fetch
+browser_next:
+    lda browser_end
+    bne browser_keys
+    jsr browser_advance_page
+    jmp browser_fetch
+browser_advance_page:
+    clc
+    lda browser_page
+    adc #BROWSE_N
+    sta browser_page
+    bcc :+
+    inc browser_page+1
+:
+    lda #0
+    sta browser_sel
+    rts
+browser_parent:
+    ldx browser_dir
+    beq browser_keys
+browser_parent_loop:
+    lda browser_dir,x
+    cmp #'/'
+    beq browser_parent_found
+    dex
+    bne browser_parent_loop
+    inx
+browser_parent_found:
+    dex
+    stx browser_dir
+    jmp browser_open
+browser_start_juke:
+    lda #1
+    sta browser_juke
+    jmp browser_juke_pick
+browser_resume:
+    ; Never touch old PATCACHE after playback: rebuild page from catalog.
+    lda browser_juke
+    beq :+
+    inc browser_sel
+    lda browser_sel
+    cmp #BROWSE_N
+    bcc :+
+    jsr browser_advance_page
+:
+    jmp browser_fetch
+browser_juke_pick:
+    lda browser_sel
+    cmp browser_count
+    bcs browser_juke_page_end
+    tax
+    jsr browser_addr
+    ldy #0
+    jsr browser_read_byte
+    beq browser_choose
+    inc browser_sel
+    jmp browser_juke_pick
+browser_juke_page_end:
+    lda browser_end
+    bne browser_juke_done
+    jsr browser_advance_page
+    jmp browser_fetch
+browser_juke_done:
+    lda #0
+    sta browser_juke
+    jmp browser_page_ready
+browser_choose:
+    lda browser_count
+    bne :+
+    jmp browser_keys
+:
+    ldx browser_sel
+    jsr browser_addr
+    ldx browser_dir
+copy_parent:
+    lda browser_dir,x
+    sta path,x
+    dex
+    bpl copy_parent
+    ldx path
+    beq browser_copy_name
+    cpx #64
+    bcs browser_long
+    inx
+    lda #'/'
+    sta path,x
+browser_copy_name:
+    ldy #1
+browser_copy_loop:
+    jsr browser_read_byte
+    beq browser_path_done
+    cpx #64
+    bcs browser_long
+    inx
+    sta path,x
+    iny
+    bne browser_copy_loop
+browser_path_done:
+    stx path
+    ldy #0
+    jsr browser_read_byte
+    bne browser_enter_dir
+    jmp play_selected
+browser_enter_dir:
+    ldx path
+browser_copy_folder:
+    lda path,x
+    sta browser_dir,x
+    dex
+    bpl browser_copy_folder
+    jmp browser_open
+browser_long:
+    lda #0
+    sta browser_juke
+    PRINT picker_pathlong
+    jmp browser_keys
+print_path:
+    lda #0
+    sta browser_pos
+print_path_loop:
+    ldx browser_pos
+    cpx path
+    beq browser_cr
+    inx
+    stx browser_pos
+    lda path,x
+    ora #$80
+    jsr COUT
+    jmp print_path_loop
+browser_cr:
+    lda #$8d
+    jmp COUT
