@@ -51,6 +51,13 @@ choose:
     beq aux_demand_choose
     cmp #'b'
     beq aux_demand_choose
+    cmp #'M'
+    bne :+
+    lda #1
+    sta mcu_copy
+    PRINT copy_opt_msg
+    jmp choose
+:
     cmp #'T'
     bne :+
     lda #1
@@ -116,6 +123,14 @@ ready:
     bcs picker_missing
     cmp #$58
     bne picker_missing
+    lda mcu_copy
+    beq :+
+    lda #$46
+    jsr stream_cmd
+    bcs picker_missing
+    cmp #$59
+    bne picker_missing
+:
     jmp browser_open
 picker_missing:
     PRINT picker_required
@@ -221,7 +236,11 @@ upload:
     sta direct_verify
     lda GLU+$0d,x
     cmp #$d1
-    bne upload_begin
+    beq :+
+    lda mcu_copy
+    beq upload_begin
+    jmp upload_failed
+:
     lda #1
     sta direct_verify
     jsr wait_transport
@@ -248,6 +267,18 @@ upload_page:
 :
     ldy upload_inst
 upload_resident:
+    lda mcu_copy
+    beq upload_host
+    ; At this point the timer is allocated but NOT armed, the host has
+    ; halted all DOC oscillators, GLU queue drained and bank0 selected.
+    ; Never request copy while playing. A failure stops, never falls
+    ; through to playback with a partly written waveform.
+    jsr copy_instrument
+    bcc :+
+    jmp upload_failed
+:
+    jmp next_upload_inst
+upload_host:
     lda inst_page,y
     sta upload_dest
     lda inst_len_hi,y
@@ -363,6 +394,11 @@ keep_open:
     PRINT retarget_error_msg
     jmp stop
 assist_ready:
+    lda mcu_copy
+    beq :+
+    PRINT copy_pass_msg
+    jmp stream_enable_after_upload
+:
     lda direct_verify
     beq no_verify_msg
     PRINT verified_msg
@@ -1212,7 +1248,7 @@ pending: .byte 0
 timeout: .byte 0
 cleanup_timeout: .byte 0
 allow_stale: .byte 0
-prompt: .byte 13,"NINJAPLAY M6D A4 - 80 COL SD LIBRARY",13,"SHARED: DOC VOICES/SAMPLES REPLACED ON PLAY.",13,"A=AUX PREFETCH B=AUX DEMAND T=STALE T1 OPT-IN",13,"SELECT DOC/MB SLOT 1-7: ",0
+prompt: .byte 13,"NINJAPLAY M6D A4 - 80 COL SD LIBRARY",13,"SHARED: DOC VOICES/SAMPLES REPLACED ON PLAY.",13,"A=AUX PREFETCH B=AUX DEMAND M=MCU COPY T=STALE T1",13,"SELECT DOC/MB SLOT 1-7: ",0
 stale_allowed: .byte 0
 busy_msg: .byte "NO IDLE-LOOKING T1. CHECK MB IOSEL.",13,0
 stale_msg: .byte "STALE T1 OVERRIDE ENABLED. NO OTHER TIMER USER.",13,0
@@ -3140,8 +3176,7 @@ pan_effect:
     lda #0
     rol
     eor #1
-    bne pan_save
-    beq pan_save
+    jmp pan_save
 pan_channel:
     lda parameter
     and #1
@@ -3314,6 +3349,7 @@ wave_start:
     sta wave_request+1
     lda stream_pos_hi,y
     sta wave_request+2
+    lda #$43
     jsr wave_send
     bcs wave_bad
 wave_poll:
@@ -3343,6 +3379,7 @@ wave_ok:
     clc
     rts
 wave_send:
+    sta wave_send_cmd+1
     lda #$21
     jsr stream_cmd
     bcs wave_bad
@@ -3358,6 +3395,7 @@ wave_send_byte:
     inx
     cpx #7
     bne wave_send_byte
+wave_send_cmd:
     lda #$43
     jsr stream_cmd
     bcs wave_bad
@@ -3366,6 +3404,48 @@ wave_send_byte:
     clc
     rts
 wave_request: .res 7,0
+mcu_copy: .byte 0
+copy_opt_msg: .byte "MCU DOC COPY EXPERIMENT ENABLED.",13,0
+copy_pass_msg: .byte "MCU DOC COPY READBACK PASS.",13,0
+copy_instrument:
+    ldy upload_inst
+    lda stream_pos_lo,y
+    sta wave_request
+    lda stream_pos_mid,y
+    sta wave_request+1
+    lda stream_pos_hi,y
+    sta wave_request+2
+    lda inst_len_lo,y
+    sta wave_request+3
+    lda inst_len_hi,y
+    sta wave_request+4
+    lda #0
+    sta wave_request+5
+    lda inst_page,y
+    sta wave_request+6
+    lda #$47
+    jsr wave_send
+    bcs copy_bad
+copy_poll:
+    lda #$48
+    jsr stream_cmd
+    bcs copy_bad
+    cmp #$54
+    beq copy_ok
+    cmp #0
+    bne copy_bad
+    lda KBD
+    bpl copy_poll
+    bit KBDSTRB
+    and #$7f
+    cmp #$1b
+    bne copy_poll
+copy_bad:
+    sec
+    rts
+copy_ok:
+    clc
+    rts
 phase_marker:
     sta SMB+8
     lda #0
