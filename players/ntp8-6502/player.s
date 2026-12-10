@@ -542,6 +542,11 @@ gain_effect:
     jsr ext_row
     jmp gain_emit_check
 gain_regular:
+    cmp #8
+    bne :+
+    jsr pan_effect
+    jmp gain_emit_check
+:
     cmp #12
     bne gain_emit_check
     lda parameter
@@ -1207,7 +1212,7 @@ pending: .byte 0
 timeout: .byte 0
 cleanup_timeout: .byte 0
 allow_stale: .byte 0
-prompt: .byte 13,"NINJAPLAY M6D A3 - 80 COL SD LIBRARY",13,"SHARED: DOC VOICES/SAMPLES REPLACED ON PLAY.",13,"A=AUX PREFETCH B=AUX DEMAND T=STALE T1 OPT-IN",13,"SELECT DOC/MB SLOT 1-7: ",0
+prompt: .byte 13,"NINJAPLAY M6D A4 - 80 COL SD LIBRARY",13,"SHARED: DOC VOICES/SAMPLES REPLACED ON PLAY.",13,"A=AUX PREFETCH B=AUX DEMAND T=STALE T1 OPT-IN",13,"SELECT DOC/MB SLOT 1-7: ",0
 stale_allowed: .byte 0
 busy_msg: .byte "NO IDLE-LOOKING T1. CHECK MB IOSEL.",13,0
 stale_msg: .byte "STALE T1 OVERRIDE ENABLED. NO OTHER TIMER USER.",13,0
@@ -2306,6 +2311,8 @@ version_format:
     lda normalized_header
     sta header_loaded
 read_score_body:
+    lda #10
+    jsr phase_marker
     sec
     lda score_lo
     sbc header_loaded
@@ -2321,6 +2328,8 @@ read_score_body:
     bcc :+
     jmp close_format
 :
+    lda #11
+    jsr phase_marker
     lda file_pos
     sta mark_pos
     lda file_pos+1
@@ -2813,6 +2822,8 @@ order_read:
     inx
     cpx song+8
     bne order_check
+    lda #12
+    jsr phase_marker
     lda cache_mode
     beq validate_resident_cells
     lda aux_requested
@@ -2823,6 +2834,8 @@ order_read:
     sec
     rts
 :
+    lda #13
+    jsr phase_marker
     jmp validate_cached_score
 validate_resident_cells:
     lda #0
@@ -2878,7 +2891,14 @@ long_skip_51:
 long_skip_52:
     cpx #8
     bne :+
-    jmp invalid
+    ; Detect raw MOD-style 00..80 parameters versus documented 0..7
+    ; channel codes. Choose once per song, before any playback.
+    cmp #8
+    bcc pan_cell_ok
+    lda #1
+    sta pan_raw
+pan_cell_ok:
+    jmp cell_done
 :
     cpx #9
     bne long_skip_53
@@ -3102,6 +3122,34 @@ inst_kind: .res 32,0
 inst_partner: .res 32,0
 last_note: .res 4,0
 pan_ctl: .byte 0
+pan_raw: .byte 0
+; The DOC's existing stereo mixer uses CA0=1 for physical left.
+; Documented NTP channel 0/2/4/6=left, 1/3/5/7=right.
+; Actual converted songs contain raw 00..80 MOD panning. If any 8xx
+; parameter exceeds 7, interpret the song's 8xx range as raw, with
+; a hard L/R threshold at 40. This is an explicit stereo approximation.
+; Save routing in the normalized header, used by BOTH restart paths.
+; Do not rewrite live control registers using the stale GLU mirror:
+; that can restart a completed one-shot or corrupt a swap partner.
+; New notes, arpeggios and retriggers apply the new route.
+pan_effect:
+    lda pan_raw
+    beq pan_channel
+    lda parameter
+    cmp #$40
+    lda #0
+    rol
+    eor #1
+    bne pan_save
+    beq pan_save
+pan_channel:
+    lda parameter
+    and #1
+    eor #1
+pan_save:
+    ldx track
+    sta song+9,x
+    rts
 
 ; Score remains resident; all file reads target unreserved pages.
 ; No MLI READ targets protected executable or ProDOS pages.
@@ -4802,6 +4850,7 @@ reset_song:
     sta cleanup_timeout
     sta loop_remaining
     sta pan_ctl
+    sta pan_raw
     sta check_track
     sta aux_hits
     sta aux_hits+1
