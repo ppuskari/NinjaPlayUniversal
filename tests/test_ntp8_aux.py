@@ -41,33 +41,34 @@ class AuxMemory(Original):
             r[0x3c:0x44]=bytes([0xf0]*8)
             c.processorCycles+=n*20+120
         super().advance()
-base.Memory=AuxMemory
-p=pathlib.Path(sys.argv[1]).read_bytes()
-song=pathlib.Path(sys.argv[2]).read_bytes()
-disk=base.run(p,song)
-aux=base.run(p,song,keys=(0xc1,0xd9,0xb4,0x8d,0xd9))
-assert aux.events==disk.events
-assert aux.acks==disk.acks and aux.t1_events==aux.acks+1,(aux.acks,disk.acks,aux.t1_events)
-assert len(aux.pattern_reads)==65 and not aux.playback_reads
-assert aux.active_moves>0 and aux.max_move==256
-# Demand-only control has no prefetch, but still no file access during playback.
-demand=base.run(p,song,keys=(0xc2,0xd9,0xb4,0x8d,0xd9))
-assert demand.events==disk.events and not demand.playback_reads
-assert demand.bank==0 and demand.c3==128
-assert demand.acks==disk.acks and demand.t1_events==demand.acks+1
-assert demand.active_moves>0
-assert aux.bank==0 and aux.c3==128
-assert aux.aux[0]==bytearray([17])*65536
-pattern_base=9+song[5]+7*song[6]+song[8]
-for i in range(song[7]):
-    off=0x4000+(i%32)*1024
-    expected=song[pattern_base+i*1024:pattern_base+(i+1)*1024]
-    assert aux.aux[1+i//32][off:off+1024]==expected,(i,pattern_base)
-    assert demand.aux[1+i//32][off:off+1024]==expected
-# A 64 KiB card aliases every selector: reject before any DOC or VIA write.
-bad=base.run(p,song,banks=1,keys=(0xc1,0xd9,0xb4,0x8d))
-assert not bad.writes and not bad.vwrites and bad.aux[0]==bytearray([17])*65536
-# Declining AUX uses the disk path unchanged.
-declined=base.run(p,song,keys=(0xc1,0xce,0xb4,0x8d,0xd9))
-assert declined.events==disk.events and not declined.moves
-print("PASS AUX cache preload, all pattern reads before playback, 0/64 collision, D04, exact DOC trace, timer counts, alias refusal and disk fallback")
+if __name__=="__main__":
+    base.Memory=AuxMemory
+    p=pathlib.Path(sys.argv[1]).read_bytes()
+    song=pathlib.Path(sys.argv[2]).read_bytes()
+    disk=base.run(p,song)
+    aux=base.run(p,song,keys=(0xc1,0xd9,0xb4,0x8d,0xd9))
+    assert aux.events==disk.events
+    assert aux.acks==disk.acks and aux.t1_events==aux.acks+1,(aux.acks,disk.acks,aux.t1_events)
+    assert len(aux.pattern_reads)==65 and not aux.playback_reads
+    assert aux.active_moves>0 and aux.max_move==256
+    # Demand-only control has no prefetch, but still no file access during playback.
+    demand=base.run(p,song,keys=(0xc2,0xd9,0xb4,0x8d,0xd9))
+    assert demand.events==disk.events and not demand.playback_reads
+    assert demand.bank==0 and demand.c3==128
+    assert demand.acks==disk.acks and demand.t1_events==demand.acks+1
+    assert demand.active_moves>0
+    assert aux.bank==0 and aux.c3==128
+    assert aux.aux[0]==bytearray([17])*65536
+    pattern_base=9+song[5]+7*song[6]+song[8]
+    for i in range(song[7]):
+        off=0x4000+(i%32)*1024
+        expected=song[pattern_base+i*1024:pattern_base+(i+1)*1024]
+        assert aux.aux[1+i//32][off:off+1024]==expected,(i,pattern_base)
+        assert demand.aux[1+i//32][off:off+1024]==expected
+    # A 64 KiB card aliases every selector: reject before any DOC or VIA write.
+    bad=base.run(p,song,banks=1,keys=(0xc1,0xd9,0xb4,0x8d))
+    assert not bad.writes and not bad.vwrites and bad.aux[0]==bytearray([17])*65536
+    # Declining AUX uses the disk path unchanged.
+    declined=base.run(p,song,keys=(0xc1,0xce,0xb4,0x8d,0xd9))
+    assert declined.events==disk.events and not declined.moves
+    print("PASS AUX cache preload, all pattern reads before playback, 0/64 collision, D04, exact DOC trace, timer counts, alias refusal and disk fallback")
