@@ -91,7 +91,7 @@ assert m.acks>0 and len(m.descriptors)>=6
 assert m.via[0]["deadline"] is None and not m.via[0]["ifr"]&64
 assert m.via[0]["latch"]==0x1234 and m.via[0]["ier"]==0x20 and m.via[0]["acr"]==5
 assert not m.playback_reads
-assert m.phases==[1,2,3]*2,m.phases
+assert m.phases==[10,11,12,1,2,3]*2,m.phases
 assert m.wave_checks and len(m.wave_checks)%2==0
 assert m.wave_checks[:len(m.wave_checks)//2]==m.wave_checks[len(m.wave_checks)//2:]
 j=run(["4","D","J","Q"])
@@ -119,6 +119,21 @@ assert (second,280,1) in m.wave_checks,m.wave_checks
 corrupt=bytearray(song);corrupt[second+20]=0
 bad=base.run(p,bytes(corrupt),direct=True,keys=(0xb4,0xc4,0x8d,0xd1))
 assert not bad.writes and not bad.vwrites and not bad.owned and not bad.bound
-assert bad.phases==[1],bad.phases
+assert bad.phases==[10,11,12,1],bad.phases
+# Exercise raw MOD panning, then documented discrete NTP channels.
+# First and third notes use opposite physical HDMI sides. The note-less
+# command persists until next trigger; never write a stale HALT mirror.
+pattern=start-1024
+def pan_song(raw):
+    data=bytearray(song)
+    data[pattern+2:pattern+4]=bytes((8,0))
+    data[pattern+2*16+2:pattern+2*16+4]=bytes((8,128 if raw else 1))
+    return bytes(data)
+for raw in (True,False):
+    pan=base.run(p,pan_song(raw),direct=True,keys=(0xb4,0xc4,0x8d,0xd1))
+    starts=[(r,v) for r,v in pan.events if r==0xa1 and not v&1]
+    assert pan.acks>0 and not pan.owned and starts,starts
+    assert starts[0][1]&16,starts
+print("PASS A4 8xx parser, persistent note-trigger panning and phase submarkers")
 print("PASS M6D A3 MCU predicates, exact 24-bit loop extent and malformed sample refusal before DOC write")
 print("PASS M6D A2 picker: immediate play, two consecutive leases/timer restores, folder navigation, sequential jukebox, ESC cancels, refused bind/short read/busy timer, explicit stale override")
