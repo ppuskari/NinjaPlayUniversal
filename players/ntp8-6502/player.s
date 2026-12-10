@@ -123,6 +123,11 @@ ready:
     bcs picker_missing
     cmp #$58
     bne picker_missing
+    lda #$49
+    jsr stream_cmd
+    bcs picker_missing
+    cmp #$5a
+    bne picker_missing
     lda mcu_copy
     beq :+
     lda #$46
@@ -141,8 +146,10 @@ play_selected:
     jsr print_path
     jsr load_song
     bcc :+
+    jsr diag_report
     jmp song_return
 :
+    inc diag_stage
     ; Shared exposes VIA IOSEL and DOC DEVSEL. User must configure both.
     lda slot_offset
     lsr
@@ -189,11 +196,13 @@ start:
     bcc :+
     jmp no_timer
 :
+    inc diag_stage
     lda stream_required
     beq stream_alloc
     jsr stream_stage_file
     bcc :+
     jsr stream_failure_report
+    jsr diag_report
     jmp song_return
 :
     ldx via_side
@@ -201,6 +210,7 @@ start:
     bcc stream_alloc
     jmp no_timer
 stream_alloc:
+    inc diag_stage
     jsr MLI
     .byte $40
     .word alloc_params
@@ -211,6 +221,7 @@ stream_alloc:
     sta dealloc_number
     lda #1
     sta allocated
+    inc diag_stage
     ; Exclusive destructive test. Force legacy bank 0, no 128K key.
     ldx slot_offset
     lda #$05
@@ -226,8 +237,9 @@ stream_alloc:
     cmp #$3e
     beq upload
     PRINT bad_read
-    jmp stop
+    jmp diag_stop
 upload:
+    inc diag_stage
     ldx slot_offset
     txa
     ora #$81
@@ -250,6 +262,7 @@ upload:
     lda #2
     sta GLU+$0a,x
 upload_begin:
+    inc diag_stage
     lda #1
     sta upload_inst
 upload_page:
@@ -368,6 +381,7 @@ next_upload_inst:
 upload_chunk_jump:
     jmp upload_chunk
 all_uploaded:
+    inc diag_stage
     lda #3
     jsr phase_marker
     lda cache_mode
@@ -392,7 +406,7 @@ keep_open:
     and #8
     bne assist_ready
     PRINT retarget_error_msg
-    jmp stop
+    jmp diag_stop
 assist_ready:
     lda mcu_copy
     beq :+
@@ -406,6 +420,7 @@ assist_ready:
 no_verify_msg:
     PRINT legacy_msg
 stream_enable_after_upload:
+    inc diag_stage
     lda stream_required
     beq upload_done
     ldx slot_offset
@@ -418,6 +433,7 @@ stream_enable_after_upload:
 :
     PRINT stream_ready_msg
 upload_done:
+    inc diag_stage
     ldx slot_offset
     lda #$05
     sta GLU,x
@@ -464,13 +480,19 @@ clear_tracks:
     jmp cache_failed
 :
     PRINT playing_msg
+    inc diag_stage
     jsr arm_timer
     ; Wait for first hardware tick before row zero, like native NTP.
     jsr wait_one_tick
     bcs initial_stop
+    inc diag_stage
     jmp next_row
 initial_stop:
+    lda timeout
+    bne diag_stop_jump
     jmp stop
+diag_stop_jump:
+    jmp diag_stop
 next_row:
     lda #0
     sta track
@@ -851,9 +873,12 @@ seek_valid:
     jmp next_row
 cache_failed:
     PRINT cache_error_msg
-    jmp stop
+    jmp diag_stop
 upload_failed:
     PRINT upload_error_msg
+diag_stop:
+    jsr diag_report
+    jmp stop
 song_finished:
     lda #1
     sta play_finished
@@ -890,6 +915,9 @@ assist_disabled:
     jmp stopped
 :
     PRINT dealloc_failed_msg
+    lda #$0d
+    sta diag_stage
+    jsr diag_report
     ; Handler remains registered: do not leave or overwrite our program.
 reset_required:
     jmp reset_required
@@ -914,9 +942,11 @@ stopped:
     jmp song_return
 no_timer:
     PRINT busy_msg
-    jmp song_return
+    jmp diag_return
 alloc_failed:
     PRINT alloc_msg
+diag_return:
+    jsr diag_report
     jmp song_return
 no_doc:
     PRINT missing
@@ -1248,7 +1278,7 @@ pending: .byte 0
 timeout: .byte 0
 cleanup_timeout: .byte 0
 allow_stale: .byte 0
-prompt: .byte 13,"NINJAPLAY M6D A4 - 80 COL SD LIBRARY",13,"SHARED: DOC VOICES/SAMPLES REPLACED ON PLAY.",13,"A=AUX PREFETCH B=AUX DEMAND M=MCU COPY T=STALE T1",13,"SELECT DOC/MB SLOT 1-7: ",0
+prompt: .byte 13,"NINJAPLAY A4R2 - 80 COL SD LIBRARY",13,"SHARED: DOC VOICES/SAMPLES REPLACED ON PLAY.",13,"A=AUX PREFETCH B=AUX DEMAND M=MCU COPY T=STALE T1",13,"SELECT DOC/MB SLOT 1-7: ",0
 stale_allowed: .byte 0
 busy_msg: .byte "NO IDLE-LOOKING T1. CHECK MB IOSEL.",13,0
 stale_msg: .byte "STALE T1 OVERRIDE ENABLED. NO OTHER TIMER USER.",13,0
@@ -3405,8 +3435,8 @@ wave_send_cmd:
     rts
 wave_request: .res 7,0
 mcu_copy: .byte 0
-copy_opt_msg: .byte "MCU DOC COPY EXPERIMENT ENABLED.",13,0
-copy_pass_msg: .byte "MCU DOC COPY READBACK PASS.",13,0
+copy_opt_msg: .byte "MCU COPY ON.",13,0
+copy_pass_msg: .byte "MCU COPY PASS.",13,0
 copy_instrument:
     ldy upload_inst
     lda stream_pos_lo,y
@@ -3445,6 +3475,26 @@ copy_bad:
     rts
 copy_ok:
     clc
+    rts
+diag_stage: .byte 0
+diag_saved: .byte 0
+diag_rc: .byte 0
+diag_msg: .byte "LAST ERROR STAGE/RC: ",0
+diag_report:
+    ; Capture before diagnostics overwrite command/ACK state. Even if
+    ; mailbox itself is broken, the browser retains stage and result.
+    lda diag_stage
+    sta diag_saved
+    sta SMB+8
+    lda upload_inst
+    sta SMB+9
+    lda ss_last_cmd
+    sta SMB+10
+    lda SMB+12
+    sta diag_rc
+    sta SMB+11
+    lda #$4a
+    jsr stream_cmd
     rts
 phase_marker:
     sta SMB+8
@@ -4683,6 +4733,9 @@ direct_abort:
 ss_clean_done:
     rts
 ss_clean_fail:
+    lda #$0e
+    sta diag_stage
+    jsr diag_report
     PRINT stream_release_msg
     rts
 
@@ -4910,7 +4963,7 @@ browser_idx: .byte 0
 browser_len: .byte 0
 browser_pos: .byte 0
 play_finished: .byte 0
-picker_required: .byte "M6D A3 MCU REQUIRED.",13,0
+picker_required: .byte "A4R2 MCU REQUIRED.",13,0
 picker_title: .byte "NINJAPLAY UNIVERSAL - SD NTP LIBRARY",13,"FOLDER: /",0
 picker_help: .byte 13,"U/D OR ARROWS  RETURN PLAY/OPEN  J JUKEBOX",13,"F/G PAGE  B PARENT  L RELOAD  Q QUIT",13,0
 picker_error: .byte 13,"DIRECTORY ERROR. L RELOAD OR B PARENT.",13,0
@@ -4920,7 +4973,11 @@ picker_pathlong: .byte "PATH TOO LONG.",13,0
 chosen_msg: .byte 13,"LOADING /",0
 
 reset_song:
+    lda #1
+    sta diag_stage
     lda #0
+    sta diag_saved
+    sta upload_inst
     sta play_finished
     sta aux_active
     sta stream_fault
@@ -5196,6 +5253,17 @@ browser_print_end:
     bne browser_draw_row
 browser_draw_done:
     PRINT picker_help
+    lda diag_saved
+    beq :+
+    PRINT diag_msg
+    lda diag_saved
+    jsr $fdda
+    lda #$a0
+    jsr COUT
+    lda diag_rc
+    jsr $fdda
+    jsr browser_cr
+:
 browser_keys:
     jsr key
     cmp #13
