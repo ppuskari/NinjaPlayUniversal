@@ -1,0 +1,88 @@
+"""M6D A2: real NMOS SYS, directory replies, consecutive DOC leases and timers."""
+import pathlib,sys,zlib
+import test_ntp8_file as base
+from test_ntp8_direct import DirectMemory,DirectAuxMemory
+class PickerMixin:
+    def __init__(self,program,song,stop_first=False,**kw):
+        super().__init__(program,song,**kw)
+        self.ram[0xc300]=0x60
+        self.ram[0xbf98]=0xb3
+        self.dir_index=0;self.folder="";self.catalog=[]
+        self.loads=[];self.dir_opens=[];self.seeks=[]
+        self.stop_first=stop_first
+        self.files={"ELYSIUM.NTP":song,"LIVININS.NTP":song,"NTP/ALPHA.NTP":song}
+    def __getitem__(self,a):
+        if a==0xc000 and self.handler is not None:
+            return 0x9b if self.stop_first and len(self.loads)==1 and self.acks>=2 else 0
+        return super().__getitem__(a)
+    def __setitem__(self,a,v):
+        if a==0xc010 and self.handler is not None:
+            self.stop_first=False
+            return
+        if a==0xc0b4 and v in (0x41,0x40,0x2b,0x23,0x24,0x3d):
+            self.commands.append(v);self.seq=(self.seq+1)&255;self.rc=0
+            self.reply.clear()
+            if v==0x41:self.rc=0x57
+            elif v==0x40:
+                assert self.path_armed
+                self.folder=self.path_bytes.rstrip(b'\0').decode()
+                self.dir_opens.append(self.folder)
+                self.catalog=([(1,"NTP"),(0,"ELYSIUM.NTP"),(0,"LIVININS.NTP")]
+                    if self.folder=="" else [(0,"ALPHA.NTP")] if self.folder=="NTP" else [])
+                self.path_armed=False;self.dir_index=0
+            elif v==0x2b:
+                assert self.path_armed and len(self.path_bytes)==2
+                self.dir_index=int.from_bytes(self.path_bytes,'little')
+                self.seeks.append(self.dir_index)
+                self.path_armed=False
+                if self.dir_index>len(self.catalog):self.rc=0xe6
+            elif v==0x23:
+                assert not self.enabled
+                if self.dir_index>=len(self.catalog):self.rc=0xd0
+                else:
+                    kind,name=self.catalog[self.dir_index];self.dir_index+=1
+                    b=name.encode();self.reply.extend(bytes([len(b)+1,kind])+b)
+            elif v==0x24:self.catalog=[]
+            elif v==0x3d:
+                assert self.path_armed and not self.owned
+                assert int.from_bytes(self.args,'little')==1
+                name=self.path_bytes.rstrip(b'\0').decode();self.loads.append(name)
+                self.song=self.files[name];self.path_armed=False
+                self.owned=True;self.opened=True;self.scanned=False
+                self.size=len(self.song);self.staged=bytearray(self.song)
+            return
+        super().__setitem__(a,v)
+class PickerMemory(PickerMixin,DirectMemory):pass
+class PickerAuxMemory(PickerMixin,DirectAuxMemory):pass
+base.Memory=PickerMemory
+p=pathlib.Path(sys.argv[1]).read_bytes()
+song=pathlib.Path(sys.argv[2]).read_bytes()
+def run(keys,**kw):
+    return base.run(p,song,direct=True,keys=tuple(ord(k)|128 if isinstance(k,str) else k for k in keys),**kw)
+m=run(["4","D",0x8d,0x8d,"Q"])
+assert m.loads==["ELYSIUM.NTP"]*2,m.loads
+assert m.mli==[0x40,0x41,0x40,0x41,0x65],m.mli
+assert not m.owned and not m.bound and not m.enabled and m.handler is None
+assert m.dir_opens==[""],m.dir_opens
+assert m.acks>0 and len(m.descriptors)>=6
+assert m.via[0]["deadline"] is None and not m.via[0]["ifr"]&64
+assert m.via[0]["latch"]==0x1234 and m.via[0]["ier"]==0x20 and m.via[0]["acr"]==5
+assert not m.playback_reads
+j=run(["4","D","J","Q"])
+assert j.loads==["ELYSIUM.NTP","LIVININS.NTP"],j.loads
+assert j.mli==m.mli and j.descriptors==m.descriptors and j.acks==m.acks
+s=run(["4","D","J","Q"],stop_first=True)
+assert s.loads==["ELYSIUM.NTP"] and not s.owned
+n=run(["4",0x8d,0x8d,"B","Q"])
+assert n.loads==["NTP/ALPHA.NTP"] and n.dir_opens==["","NTP",""]
+b=run(["4","D",0x8d,"Q"],bind_fail=True)
+assert not b.owned and not b.writes and not b.vwrites
+x=run(["4","D",0x8d,"Q"],bad_reply=True)
+assert not x.owned and not x.writes and not x.vwrites
+busy=run(["4","D",0x8d,"Q"],left_busy=True,right_busy=True)
+assert not busy.owned and not busy.writes and not busy.vwrites
+stale=run(["4","D",0x8d,"Q"],stale=True)
+assert not stale.writes and not stale.vwrites and not stale.owned
+t=run(["T","4","D",0x8d,"Q"],stale=True)
+assert t.acks>0 and not t.owned
+print("PASS M6D A2 picker: immediate play, two consecutive leases/timer restores, folder navigation, sequential jukebox, ESC cancels, refused bind/short read/busy timer, explicit stale override")
