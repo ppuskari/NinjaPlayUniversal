@@ -65,51 +65,52 @@ class StreamMemory(Original):
             ret=self.ram[0x100+((sp+1)&255)]|(self.ram[0x100+((sp+2)&255)]<<8)
             assert self.ram[ret+1] not in (0xca,0xce), "disk access during playback"
         return super().dispatch_mli()
-base.Memory=StreamMemory
-program=pathlib.Path(sys.argv[1]).read_bytes()
-song=pathlib.Path(sys.argv[2]).read_bytes()
-m=base.run(program,song,direct=True)
-assert m.commands==[0x39,0x31,0x32,0x38,0x3a,0x3b,0x34],m.commands
-assert not m.owned and not m.bound and not m.enabled
-if song[6]==3:assert m.wave[1024:1280]==song[-256:]
-else:assert not any(m.wave)
-start=9+1+12+15*song[6]+1+1024
-length=int.from_bytes(song[23:26],'little')
-# v2 header 9 + title length 1 + 4*3 tracks = 22; type at 22, length at 23
-second=start+length
-expected=[(0,start,second,start,1),(1,second,second+280,second+23,3),(1,second,second+280,second+23,3)]
-if song[6]==3:expected.append((0,start,second,start,1))
-assert m.descriptors==expected,m.descriptors
-assert m.acks>0 and not m.playback_reads
-bad=base.run(program,song,bind_fail=True)
-assert not bad.writes and not bad.vwrites and not bad.owned
-assert bad.commands[-2:]==[0x3b,0x34]
-print("PASS actual streamed SYS: whole-file CRC, descriptor offsets/loop, no disk during playback, lease cleanup and bind refusal")
+if __name__=="__main__":
+    base.Memory=StreamMemory
+    program=pathlib.Path(sys.argv[1]).read_bytes()
+    song=pathlib.Path(sys.argv[2]).read_bytes()
+    m=base.run(program,song,direct=True)
+    assert m.commands==[0x39,0x31,0x32,0x38,0x3a,0x3b,0x34],m.commands
+    assert not m.owned and not m.bound and not m.enabled
+    if song[6]==3:assert m.wave[1024:1280]==song[-256:]
+    else:assert not any(m.wave)
+    start=9+1+12+15*song[6]+1+1024
+    length=int.from_bytes(song[23:26],'little')
+    # v2 header 9 + title length 1 + 4*3 tracks = 22; type at 22, length at 23
+    second=start+length
+    expected=[(0,start,second,start,1),(1,second,second+280,second+23,3),(1,second,second+280,second+23,3)]
+    if song[6]==3:expected.append((0,start,second,start,1))
+    assert m.descriptors==expected,m.descriptors
+    assert m.acks>0 and not m.playback_reads
+    bad=base.run(program,song,bind_fail=True)
+    assert not bad.writes and not bad.vwrites and not bad.owned
+    assert bad.commands[-2:]==[0x3b,0x34]
+    print("PASS actual streamed SYS: whole-file CRC, descriptor offsets/loop, no disk during playback, lease cleanup and bind refusal")
 
-# A4: actual assembled program, original long fixture. Verify cross-64KiB
-# start arithmetic, 900 memory with instrument reuse, plain-note reset,
-# looping sample offset, out-of-range silence and subsequent recovery.
-if length>65536:
-    shifted=bytearray(song)
-    pattern=start-1024
-    def cell(row,track,n=0,i=0,e=0,x=0):
-        off=pattern+(row*4+track)*4
-        shifted[off:off+4]=bytes((n,i,e,x))
-    cell(0,0,37,1,9,255) # start crosses a 64KiB file boundary
-    cell(0,1,37,2,9,1)   # within loop extent; repeat remains original
-    cell(1,0,38,0,9,0)   # reuse instrument and offset memory
-    cell(2,0,39,0)       # normal note resets active offset
-    cell(2,1,41,2,9,2)   # beyond playable extent; no descriptor/arm
-    cell(3,1,41,0)       # recovery, base start
-    shifted=bytes(shifted)
-    v=base.run(program,shifted,direct=True)
-    assert v.commands==[0x39,0x31,0x32,0x38,0x3a,0x3b,0x34],v.commands
-    assert v.descriptors==[
-        (0,start+65280,second,start,1),
-        (1,second+256,second+280,second+23,3),
-        (0,start+65280,second,start,1),
-        (0,start,second,start,1),
-        (1,second,second+280,second+23,3)
-    ],v.descriptors
-    assert not v.owned and not v.bound and not v.enabled and not v.playback_reads
-    print("PASS A4 9xx: 24-bit carry, independent track offsets, 900 reuse, loop unchanged, safe out-of-range silence, normal-note recovery")
+    # A4: actual assembled program, original long fixture. Verify cross-64KiB
+    # start arithmetic, 900 memory with instrument reuse, plain-note reset,
+    # looping sample offset, out-of-range silence and subsequent recovery.
+    if length>65536:
+        shifted=bytearray(song)
+        pattern=start-1024
+        def cell(row,track,n=0,i=0,e=0,x=0):
+            off=pattern+(row*4+track)*4
+            shifted[off:off+4]=bytes((n,i,e,x))
+        cell(0,0,37,1,9,255) # start crosses a 64KiB file boundary
+        cell(0,1,37,2,9,1)   # within loop extent; repeat remains original
+        cell(1,0,38,0,9,0)   # reuse instrument and offset memory
+        cell(2,0,39,0)       # normal note resets active offset
+        cell(2,1,41,2,9,2)   # beyond playable extent; no descriptor/arm
+        cell(3,1,41,0)       # recovery, base start
+        shifted=bytes(shifted)
+        v=base.run(program,shifted,direct=True)
+        assert v.commands==[0x39,0x31,0x32,0x38,0x3a,0x3b,0x34],v.commands
+        assert v.descriptors==[
+            (0,start+65280,second,start,1),
+            (1,second+256,second+280,second+23,3),
+            (0,start+65280,second,start,1),
+            (0,start,second,start,1),
+            (1,second,second+280,second+23,3)
+        ],v.descriptors
+        assert not v.owned and not v.bound and not v.enabled and not v.playback_reads
+        print("PASS A4 9xx: 24-bit carry, independent track offsets, 900 reuse, loop unchanged, safe out-of-range silence, normal-note recovery")
