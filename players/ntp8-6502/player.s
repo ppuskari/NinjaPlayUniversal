@@ -883,6 +883,13 @@ song_finished:
     lda #1
     sta play_finished
 stop:
+    lda diag_saved
+    bne stop_halt
+    lda stream_fault
+    ora timeout
+    beq stop_halt
+    jsr diag_report
+stop_halt:
     ldx slot_offset
     lda #$05
     sta GLU,x
@@ -3479,10 +3486,20 @@ copy_ok:
 diag_stage: .byte 0
 diag_saved: .byte 0
 diag_rc: .byte 0
+diag_hw: .res 4,0
 diag_msg: .byte "LAST ERROR STAGE/RC: ",0
 diag_report:
     ; Capture before diagnostics overwrite command/ACK state. Even if
     ; mailbox itself is broken, the browser retains stage and result.
+    lda SMB+3
+    sta diag_hw
+    lda ss_seq
+    sta diag_hw+1
+    lda SMB+11
+    sta diag_hw+2
+    ldx slot_offset
+    lda GLU+$0a,x
+    sta diag_hw+3
     lda diag_stage
     sta diag_saved
     sta SMB+8
@@ -3495,7 +3512,14 @@ diag_report:
     sta SMB+11
     lda #$4a
     jsr stream_cmd
-    rts
+    ldx #3
+diag_hw_send:
+    lda diag_hw,x
+    sta SMB+8,x
+    dex
+    bpl diag_hw_send
+    lda #$4b
+    jmp stream_cmd
 phase_marker:
     sta SMB+8
     lda #0
