@@ -14,6 +14,9 @@ class PickerMixin:
     def __getitem__(self,a):
         if a==0xc000 and self.handler is not None:
             return 0x9b if self.stop_first and len(self.loads)==1 and self.acks>=2 else 0
+        if a==0xc010 and self.handler is not None:
+            self.stop_first=False
+            return 0
         return super().__getitem__(a)
     def __setitem__(self,a,v):
         if a==0xc010 and self.handler is not None:
