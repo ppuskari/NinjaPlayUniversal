@@ -440,7 +440,7 @@ upload_done:
     lda #0
     sta GLU+3,x
     sta row_count
-    ldx #3
+    ldx #7
 clear_tracks:
     sta selected,x
     sta tr_vol,x
@@ -759,7 +759,7 @@ restart_done:
 next_track:
     inc track
     lda track
-    cmp #4
+    cmp song+5
     bne long_skip_7
     jmp finish_row
 long_skip_7:
@@ -1325,7 +1325,7 @@ parameter: .byte 0
 row_count: .byte 0
 speed: .byte 0
 ticks_left: .byte 0
-selected: .res 4,0
+selected: .res 8,0
 ; M5D1 effects: one instrument, same state semantics as native NTP.
 ; Table: signed period delta from untuned note plus exact frequency LUT.
 set_tune_a:
@@ -1623,7 +1623,7 @@ vol_store:
 fx_next:
     inc track
     lda track
-    cmp #4
+    cmp song+5
     bne long_skip_18
     jmp fx_done
 long_skip_18:
@@ -2224,21 +2224,21 @@ loop_active: .byte 0
 loop_remaining: .byte 0
 loop_jump: .byte 0
 pattern_delay: .byte 0
-sounding: .res 4,0
-retrig_count: .res 4,0
-cut_count: .res 4,0
-delay_count: .res 4,0
-delayed_note: .res 4,0
+sounding: .res 8,0
+retrig_count: .res 8,0
+cut_count: .res 8,0
+delay_count: .res 8,0
+delayed_note: .res 8,0
 calc_lo: .byte 0
-target_lo: .res 4,0
-target_hi: .res 4,0
-slide_rate: .res 4,0
-vib_rate: .res 4,0
-vib_depth: .res 4,0
-vib_phase: .res 4,0
-trem_rate: .res 4,0
-trem_depth: .res 4,0
-trem_phase: .res 4,0
+target_lo: .res 8,0
+target_hi: .res 8,0
+slide_rate: .res 8,0
+vib_rate: .res 8,0
+vib_depth: .res 8,0
+vib_phase: .res 8,0
+trem_rate: .res 8,0
+trem_depth: .res 8,0
+trem_phase: .res 8,0
 mod_phase: .byte 0
 mod_index: .byte 0
 saved_period_lo: .byte 0
@@ -2247,12 +2247,12 @@ arp_phase: .byte 0
 delta: .byte 0
 delta_hi: .byte 0
 check_note: .byte 0
-tr_fx: .res 4,0
-tr_param: .res 4,0
-tr_vol: .res 4,0
-tr_per_lo: .res 4,0
-tr_per_hi: .res 4,0
-arp_base: .res 4,0
+tr_fx: .res 8,0
+tr_param: .res 8,0
+tr_vol: .res 8,0
+tr_per_lo: .res 8,0
+tr_per_hi: .res 8,0
+arp_base: .res 8,0
 effect_error: .byte "ARPEGGIO NOTE OUT OF RANGE.",13,0
 .include "frequency.inc"
 gain_table:
@@ -2295,7 +2295,7 @@ path_ready:
     sta cache_mode
     lda #1
     sta file_open
-    ldx #3
+    ldx #7
 init_pairs:
     sta track_pair,x
     dex
@@ -2333,6 +2333,14 @@ init_pairs:
     bne :+
     jmp score_invalid
 :
+    ; A1 eight-track files must fit entirely in main RAM (8 x 2KiB).
+    ldx song+5
+    cpx #8
+    bne four_cache_limit
+    cmp #9
+    bcc :+
+    jmp score_invalid
+four_cache_limit:
     cmp #17
     bcc :+
     lda #1
@@ -2350,7 +2358,9 @@ init_pairs:
     sec
     sbc song+6
     clc
-    adc #13
+    adc #9
+    clc
+    adc song+5
     sta normalized_header
     clc
     adc song+8
@@ -2363,6 +2373,11 @@ init_pairs:
     lda song+7
     asl
     asl
+    ldx song+5
+    cpx #8
+    bne :+
+    asl
+:
     clc
     adc score_hi
     sta score_hi
@@ -2380,6 +2395,8 @@ header_size_ready:
 :
     lda song+5
     cmp #4
+    beq :+
+    cmp #8
     beq :+
     jmp close_format
 :
@@ -2607,7 +2624,7 @@ released:
 validate_song:
     lda #0
     sta needs_retarget
-    ldx #5
+    ldx #4
 header_check:
     cpx #7
     bcs skip_count
@@ -2627,13 +2644,23 @@ skip_count:
     bne :+
     jmp invalid_near
 :
-    ldx #3
+    ldx song+5
+    dex
 route_check:
     lda song+9,x
     cmp #2
-    bcc :+
+    bcc route_next
+    ldy song+5
+    cpy #8
+    bne route_bad
+    cmp #8
+    bcs route_bad
+    and #1
+    sta song+9,x
+    jmp route_next
+route_bad:
     jmp invalid_near
-:
+route_next:
     dex
     bpl route_check
     lda song+6
@@ -2644,7 +2671,11 @@ route_check:
     bcc :+
     jmp invalid
 :
-    ldx #0             ; offset from first instrument record
+    ; Existing record operands use song+13; offset by 4 for eight tracks.
+    lda song+5
+    sec
+    sbc #4
+    tax
     ldy #1             ; instrument IDs are 1-based
 validate_inst:
     lda #0
@@ -2843,6 +2874,11 @@ header_done:
     lda song+7
     asl
     asl
+    ldx song+5
+    cpx #8
+    bne :+
+    asl
+:
     clc
     adc pattern_hi
     sta pattern_end_hi
@@ -3061,8 +3097,11 @@ bad_arp_check:
 cell_done:
     inc check_track
     lda check_track
-    and #3
+    cmp song+5
+    bcc :+
+    lda #0
     sta check_track
+:
     lda read_cell+1
     cmp pattern_end_lo
     beq check_end_high
@@ -3088,6 +3127,11 @@ select_order_read:
 resident_select:
     asl
     asl
+    ldx song+5
+    cpx #8
+    bne :+
+    asl
+:
     clc
     adc pattern_hi
     sta read_cell+2
@@ -3096,6 +3140,11 @@ resident_select:
     asl
     asl
     asl
+    ldx song+5
+    cpx #8
+    bne :+
+    asl
+:
     clc
     adc pattern_lo
     sta read_cell+1
@@ -3104,7 +3153,11 @@ resident_select:
     lsr
     lsr
     lsr
+    ldx song+5
+    cpx #8
+    beq :+
     lsr
+:
     plp
     adc read_cell+2
     sta read_cell+2
@@ -3210,7 +3263,7 @@ partner_index:
     rts
 inst_kind: .res 32,0
 inst_partner: .res 32,0
-last_note: .res 4,0
+last_note: .res 8,0
 pan_ctl: .byte 0
 pan_raw: .byte 0
 ; The DOC's existing stereo mixer uses CA0=1 for physical left.
@@ -3608,11 +3661,13 @@ norm_track:
 next_norm_track:
     inc norm_index
     lda norm_index
-    cmp #4
+    cmp song+5
     bne norm_track
     lda #0
     sta norm_index
-    lda #13
+    lda song+5
+    clc
+    adc #9
     sta norm_dest
 norm_inst:
     lda #14
@@ -3625,6 +3680,12 @@ norm_inst:
     bcc norm_resident
     cmp #10
     bcc :+
+    jmp norm_error_near
+:
+    ; Eight-channel stream hardware is not certified in A1.
+    lda song+5
+    cmp #8
+    bne :+
     jmp norm_error_near
 :
     lda #1
@@ -3715,7 +3776,7 @@ source_version: .byte 0
 normalized_header: .byte 0
 header_loaded: .byte 0
 file_pos: .byte 0,0,0
-track_pair: .byte 1,1,1,1
+track_pair: .res 8,1
 check_track: .byte 0
 norm_index: .byte 0
 norm_dest: .byte 0
@@ -4916,8 +4977,8 @@ stream_offset_ok:
     asl
     asl
     jmp doc_write
-stream_offset_mem: .res 4,0
-stream_note_offset: .res 4,0
+stream_offset_mem: .res 8,0
+stream_note_offset: .res 8,0
 stream_start_mid: .byte 0
 stream_start_hi: .byte 0
 stream_len_hi: .res 32,0
