@@ -3,7 +3,7 @@ import pathlib,sys,zlib
 import test_ntp8_file as base
 from test_ntp8_direct import DirectMemory,DirectAuxMemory
 class PickerMixin:
-    def __init__(self,program,song,stop_first=False,copy_fail=False,**kw):
+    def __init__(self,program,song,stop_first=False,copy_fail=False,copy_fail_first=False,open_fail_first=False,bad_first=False,abort_busy=0,**kw):
         super().__init__(program,song,**kw)
         self.ram[0xc300]=0x60
         self.ram[0xbf98]=0xb3
@@ -13,7 +13,10 @@ class PickerMixin:
         self.copy_checks=[];self.copy_pending=None;self.copy_fail=copy_fail
         self.host_diag=[];self.host_hw=[]
         self.stop_first=stop_first
+        self.copy_fail_first=copy_fail_first;self.open_fail_first=open_fail_first
+        self.abort_busy=abort_busy;self.abort_retries=0
         self.files={"ELYSIUM.NTP":song,"LIVININS.NTP":song,"NTP/ALPHA#D50008":song}
+        if bad_first:self.files["ELYSIUM.NTP"]=b"BAD!"+song[4:]
     def __getitem__(self,a):
         if a==0xc000 and self.handler is not None:
             return 0x9b if self.stop_first and len(self.loads)==1 and self.acks>=2 else 0
@@ -25,6 +28,10 @@ class PickerMixin:
         if a==0xc010 and self.handler is not None:
             self.stop_first=False
             return
+        if a==0xc0b4 and v==0x34 and self.abort_busy:
+            self.abort_busy-=1;self.abort_retries+=1
+            self.commands.append(v);self.seq=(self.seq+1)&255;self.rc=0xf0
+            self.reply.clear();return
         if a==0xc0b4 and v in (0x41,0x40,0x2b,0x23,0x24,0x3d,0x42,0x43,0x44,0x45,0x46,0x47,0x48,0x49,0x4a,0x4b):
             self.commands.append(v);self.seq=(self.seq+1)&255;self.rc=0
             self.reply.clear()
@@ -61,7 +68,7 @@ class PickerMixin:
                 self.path_armed=False
             elif v==0x48:
                 off,length,dest=self.copy_pending
-                if self.copy_fail:self.rc=0xf2
+                if self.copy_fail or (self.copy_fail_first and len(self.loads)==1):self.rc=0xf2
                 else:
                     self.wave[dest:dest+length]=self.staged[off:off+length];self.rc=0x54
                 self.copy_pending=None
@@ -93,6 +100,8 @@ class PickerMixin:
                 assert int.from_bytes(self.args,'little')==1
                 name=self.path_bytes.rstrip(b'\0').decode();self.loads.append(name)
                 self.song=self.files[name];self.path_armed=False
+                if self.open_fail_first and len(self.loads)==1:
+                    self.rc=0xe7;return
                 self.owned=True;self.opened=True;self.scanned=False
                 self.size=len(self.song);self.staged=bytearray(self.song)
             return
@@ -121,6 +130,13 @@ assert j.loads==["ELYSIUM.NTP","LIVININS.NTP"],j.loads
 assert j.mli==m.mli and j.descriptors==m.descriptors and j.acks==m.acks
 s=run(["4","D","J","Q"],stop_first=True)
 assert s.loads==["ELYSIUM.NTP"] and not s.owned
+for opts in (dict(open_fail_first=True),dict(bad_first=True,abort_busy=3)):
+    recovered=run(["4","D","J","Q"],**opts)
+    assert recovered.loads==["ELYSIUM.NTP","LIVININS.NTP"],recovered.loads
+    assert not recovered.owned and not recovered.bound and recovered.handler is None
+    assert recovered.mli==[0x40,0x41,0x65],recovered.mli
+    assert recovered.acks>0 and recovered.abort_retries==opts.get("abort_busy",0)
+print("PASS jukebox skips open/format failure, retries explicit busy release, then plays next file")
 n=run(["4",0x8d,0x8d,"B","Q"])
 assert n.loads==["NTP/ALPHA#D50008"] and n.dir_opens==["","NTP",""]
 assert not n.host_diag,n.host_diag
@@ -171,6 +187,11 @@ if song[6]==3:
     assert failed.host_diag and failed.host_diag[0][0]==7 and failed.host_diag[0][2:]==(0x48,0xf2),failed.host_diag
     assert failed.host_hw and len(failed.host_hw[0])==4,failed.host_hw
     assert not copied.host_diag,copied.host_diag
+    recovered=run(["M","4","D","J","Q"],copy_fail_first=True,abort_busy=3)
+    assert recovered.loads==["ELYSIUM.NTP","LIVININS.NTP"],recovered.loads
+    assert not recovered.owned and not recovered.bound and recovered.handler is None
+    assert recovered.host_diag[0][0]==7 and recovered.host_diag[0][2:]==(0x48,0xf2)
+    assert recovered.abort_retries==3 and recovered.acks>0
     print("PASS A4 opt-in MCU resident copy and abort before timer on failed verification")
 print("PASS M6D A3 MCU predicates, exact 24-bit loop extent and malformed sample refusal before DOC write")
 print("PASS M6D A2 picker: immediate play, two consecutive leases/timer restores, folder navigation, sequential jukebox, ESC cancels, refused bind/short read/busy timer, explicit stale override")
