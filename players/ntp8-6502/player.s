@@ -8,7 +8,7 @@ KBD = $C000
 KBDSTRB = $C010
 MLI = $BF00
 GLU = $C080
-song = $6800
+song = $6a00 ; 512B code growth; max resident score ends below $AC00
 STAGE = $AF00
 PATSTAGE = $AC00
 PATCACHE = $6c00
@@ -2383,7 +2383,7 @@ four_cache_limit:
     sta score_hi
 header_size_ready:
     lda score_hi
-    cmp #$47
+    cmp #$42
     bcc :+
     jmp score_invalid
 :
