@@ -21,8 +21,35 @@ def fixture(long=True,mixed=False):
     if mixed:lengths.append(256)
     waves=b''.join(bytes(round(128+96*math.sin(2*math.pi*j/64)) for j in range(n)) for n in lengths)
     return b'nfc!'+start+tracks+instruments+b'\0'+patt+waves
+def eight_fixture(version=2, patterns=2):
+    tracks=8
+    header=b'nfc!'+bytes((version,tracks,1,patterns,2 if patterns>1 else 1))
+    if version==2:header+=b'\0'
+    for t in range(tracks):
+        header+=bytes((t&1,0x20+2*t,0x80+2*t)) if version==2 else bytes((t&1,)) if version==0 else bytes((t&1,0x20+2*t))
+    if version==0:
+        header+=bytes((5,0,1,48,0,4,0))
+    else:
+        header+=bytes((5,0,1,0,0,0,0,0,0,0,48,0,4,0))
+        if version==2:header+=b'\0'
+    header+=bytes((0,1)) if patterns>1 else b'\0'
+    patt=bytearray(patterns*2048)
+    def cell(p,r,t,n=0,i=0,e=0,x=0):
+        at=p*2048+r*32+t*4
+        patt[at:at+4]=bytes((n,i,e,x))
+    for t in range(8):cell(0,0,t,25+t,1)
+    cell(0,1,7,0,0,1,1)
+    if patterns>1:
+        cell(0,2,7,0,0,13,0)
+        for t in range(8):cell(1,0,t,37+t,1)
+        cell(1,2,7,0,0,15,0)
+    else:cell(0,2,7,0,0,15,0)
+    return header+patt+bytes([128,160,192,160,128,96,64,96])*32
+
+
 if __name__=='__main__':
     out=Path(sys.argv[1]);out.mkdir(exist_ok=True,parents=True)
     (out/'STREAM.NTP').write_bytes(fixture())
     (out/'STREAM.SMALL.NTP').write_bytes(fixture(False))
     (out/'STREAM.MIX.NTP').write_bytes(fixture(False,True))
+    (out/'STREAM.EIGHT.RESIDENT.NTP').write_bytes(eight_fixture())
