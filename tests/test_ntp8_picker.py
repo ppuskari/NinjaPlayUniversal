@@ -195,3 +195,45 @@ if song[6]==3:
     print("PASS A4 opt-in MCU resident copy and abort before timer on failed verification")
 print("PASS M6D A3 MCU predicates, exact 24-bit loop extent and malformed sample refusal before DOC write")
 print("PASS M6D A2 picker: immediate play, two consecutive leases/timer restores, folder navigation, sequential jukebox, ESC cancels, refused bind/short read/busy timer, explicit stale override")
+
+# M7 A1: original resident-only 8-track fixture, 2KiB patterns,
+# pattern break into second pattern and independent high-track effects.
+def eight_fixture(version=2, patterns=2):
+    tracks=8
+    header=b'nfc!'+bytes((version,tracks,1,patterns,2 if patterns>1 else 1))
+    if version==2:header+=b'\0'
+    for t in range(tracks):
+        header+=bytes((t&1,0x20+2*t,0x80+2*t)) if version==2 else bytes((t&1,)) if version==0 else bytes((t&1,0x20+2*t))
+    if version==0:
+        header+=bytes((5,0,1,48,0,4,0))
+    else:
+        header+=bytes((5,0,1,0,0,0,0,0,0,0,48,0,4,0))
+        if version==2:header+=b'\0'
+    header+=bytes((0,1)) if patterns>1 else b'\0'
+    patt=bytearray(patterns*2048)
+    def cell(p,r,t,n=0,i=0,e=0,x=0):
+        at=p*2048+r*32+t*4
+        patt[at:at+4]=bytes((n,i,e,x))
+    for t in range(8):cell(0,0,t,25+t,1)
+    cell(0,1,7,0,0,1,1)
+    if patterns>1:
+        cell(0,2,7,0,0,13,0)
+        for t in range(8):cell(1,0,t,37+t,1)
+        cell(1,2,7,0,0,15,0)
+    else:cell(0,2,7,0,0,15,0)
+    return header+patt+bytes([128,160,192,160,128,96,64,96])*32
+
+if song[6]==3:
+    for version in (0,1,2):
+        eight=base.run(p,eight_fixture(version),direct=True,keys=(0xcd,0xb4,0xc4,0x8d,0xd1))
+        assert eight.mli==[0x40,0x41,0x65],eight.mli
+        assert not eight.owned and not eight.bound and eight.handler is None
+        assert eight.copy_checks and eight.copy_checks[0][1:]==(256,1024),eight.copy_checks
+        starts=[r-0xa0 for r,v in eight.events if 0xa0<=r<0xc0 and not v&1]
+        assert set(range(0,16,2))<=set(starts),starts
+        assert starts.count(14)>=2,starts
+        assert not eight.host_diag,eight.host_diag
+        assert all(v&1 for v in eight.reg[0xa0:0xc0])
+    rejected=base.run(p,eight_fixture(patterns=9),direct=True,keys=(0xb4,0xc4,0x8d,0xd1))
+    assert not rejected.writes and not rejected.vwrites and not rejected.owned
+    print("PASS M7 A1: v0/v1/v2 eight resident channels, high-track flow, MCU copy, cleanup, reject oversize")
