@@ -948,9 +948,13 @@ stopped:
     sta play_finished
     jmp song_return
 no_timer:
+    lda #1
+    sta song_cancelled
     PRINT busy_msg
     jmp diag_return
 alloc_failed:
+    lda #1
+    sta song_cancelled
     PRINT alloc_msg
 diag_return:
     jsr diag_report
@@ -966,10 +970,19 @@ song_return:
 :
     jsr close_file
     jsr release_memory
-    lda play_finished
-    bne :+
+    ; A song error is not a user stop. Advance only after ownership,
+    ; timer and memory cleanup have completed safely.
+    lda song_cancelled
+    ora cleanup_timeout
+    beq :+
     lda #0
     sta browser_juke
+:
+    lda browser_juke
+    beq :+
+    lda play_finished
+    bne :+
+    PRINT juke_skip_msg
 :
     jmp browser_resume
 quit:
@@ -1160,10 +1173,10 @@ tick_poll:
     bit KBDSTRB
     and #$7f
     cmp #$1b
-    beq tick_abort
+    beq tick_user_stop
     and #$df
     cmp #'S'
-    beq tick_abort
+    beq tick_user_stop
     cmp #'N'
     bne tick_test
     lda browser_juke
@@ -1186,6 +1199,10 @@ tick_test:
     bne tick_poll
     lda #1
     sta timeout
+    bne tick_abort
+tick_user_stop:
+    lda #1
+    sta song_cancelled
 tick_abort:
     sec
     rts
@@ -3403,6 +3420,8 @@ wave_poll:
     and #$7f
     cmp #$1b
     bne wave_poll
+    lda #1
+    sta song_cancelled
 wave_bad:
     sec
     rts
@@ -3477,6 +3496,8 @@ copy_poll:
     and #$7f
     cmp #$1b
     bne copy_poll
+    lda #1
+    sta song_cancelled
 copy_bad:
     sec
     rts
@@ -4600,6 +4621,8 @@ direct_step:
     and #$7f
     cmp #$1b
     bne direct_step
+    lda #1
+    sta song_cancelled
     jmp direct_open_bad
 direct_query:
     lda #$33
@@ -4661,6 +4684,7 @@ direct_query_bad:
     rts
 direct_stage_msg: .byte "MCU SD LOAD AND VERIFY. ESC ABORTS.",13,0
 direct_bind_attempted: .byte 0
+cleanup_tries: .byte 0
 stream_stage_file:
     ; Existing native sequencer is the consumer of the already verified file.
     lda #$39
@@ -4746,11 +4770,22 @@ stream_cleanup:
     cmp #0
     bne ss_clean_fail
 direct_abort:
+    ; R6A may acknowledge BUSY while its deferred close is pending.
+    ; Retry only explicit F0, never an ambiguous ACK or a hard error.
+    lda #16
+    sta cleanup_tries
+direct_abort_retry:
     lda #$34
     jsr stream_cmd
     bcs ss_clean_fail
     cmp #0
+    beq direct_abort_done
+    cmp #$f0
     bne ss_clean_fail
+    dec cleanup_tries
+    bne direct_abort_retry
+    jmp ss_clean_fail
+direct_abort_done:
     lda #0
     sta stream_owned
     sta direct_bind_attempted
@@ -4987,6 +5022,8 @@ browser_idx: .byte 0
 browser_len: .byte 0
 browser_pos: .byte 0
 play_finished: .byte 0
+song_cancelled: .byte 0
+juke_skip_msg: .byte "JUKEBOX: SKIPPING FAILED SONG.",13,0
 picker_required: .byte "A4R2 MCU REQUIRED.",13,0
 picker_title: .byte "NINJAPLAY UNIVERSAL - SD NTP LIBRARY",13,"FOLDER: /",0
 picker_help: .byte 13,"U/D OR ARROWS  RETURN PLAY/OPEN  J JUKEBOX",13,"F/G PAGE  B PARENT  L RELOAD  Q QUIT",13,0
@@ -5003,6 +5040,7 @@ reset_song:
     sta diag_saved
     sta upload_inst
     sta play_finished
+    sta song_cancelled
     sta aux_active
     sta stream_fault
     sta direct_bind_attempted
