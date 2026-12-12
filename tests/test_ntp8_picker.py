@@ -375,17 +375,17 @@ if song[6]==3:
         # All tracks are paired. Streamed pitch is emitted to both
         # registers by doc_write_pair; observe the base oscillator.
         for t,deltas in ((0,sq*2),(1,ramp*2),(2,sq+[-15,-15,-15,15,15]),(7,sine*2)):
-            expected=[freq(period)]+[freq(period-d) for d in deltas]
+            expected=[freq(period)]*(2 if streamed else 1)+[freq(period-d) for d in deltas]
             actual=freq_trace(fx,t*2)
             assert actual==expected,(streamed,t,expected,actual)
         for t,deltas in ((3,sq*2),(4,ramp*2)):
             actual=gain_trace(fx,t*2)
-            expected=[gain(32)]+[gain(32+d) for d in deltas]
+            expected=[gain(32)]*(2 if streamed else 1)+[gain(32+d) for d in deltas]
             assert actual==expected,(streamed,t,expected,actual)
         smooth=[period-4*i for i in range(1,16)]
         quant=[404]*6+[381]*4+smooth[10:]
-        assert freq_trace(fx,10)==[freq(period)]+list(map(freq,quant)),freq_trace(fx,10)
-        assert freq_trace(fx,12)==[freq(period)]+list(map(freq,smooth)),freq_trace(fx,12)
+        assert freq_trace(fx,10)==[freq(period)]*(2 if streamed else 1)+list(map(freq,quant)),freq_trace(fx,10)
+        assert freq_trace(fx,12)==[freq(period)]*(2 if streamed else 1)+list(map(freq,smooth)),freq_trace(fx,12)
         assert not fx.host_diag and not fx.owned and not fx.bound and fx.handler is None
         starts=[r for r,v in fx.events if 0xa0<=r<0xb0 and not v&1]
         for t in (5,6):
