@@ -5,11 +5,12 @@ import test_ntp8_file as base
 from test_ntp8_stream import StreamMemory
 from test_ntp8_aux import AuxMemory
 class DirectMemory(StreamMemory):
-    def __init__(self,program,song,bad_reply=False,allow_live_read=False,live_read_fail=False,**kw):
+    def __init__(self,program,song,bad_reply=False,allow_live_read=False,live_read_fail=False,live_read_delay=0,idle_read_fail=False,**kw):
         super().__init__(program,song,**kw)
         self.reply=deque();self.path_bytes=bytearray();self.path_armed=False
         self.bad_reply=bad_reply;self.source_reads=[]
         self.allow_live_read=allow_live_read;self.live_read_fail=live_read_fail;self.live_source_reads=[]
+        self.live_read_delay=live_read_delay;self.idle_read_fail=idle_read_fail;self.idle_reads=[]
     def __getitem__(self,a):
         if a==0xc0b3:return 2|(128 if self.reply else 0)
         if a==0xc0b5:
@@ -40,7 +41,10 @@ class DirectMemory(StreamMemory):
                 if self.enabled:
                     assert self.allow_live_read and self.bound
                     self.live_source_reads.append(arg)
-                    if self.live_read_fail:
+                    if self.acks:
+                        self.idle_reads.append(arg)
+                        self.cpu.processorCycles+=self.live_read_delay
+                    if self.live_read_fail or (self.idle_read_fail and self.acks):
                         self.rc=0xf2;return
                 assert arg<self.size
                 self.source_reads.append(arg)
