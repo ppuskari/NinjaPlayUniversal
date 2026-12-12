@@ -326,7 +326,7 @@ if song[6]==3:
     # A5: actual program handles modulo-eight collisions without replacing
     # the playing pattern; unique 9xx offsets verify order and cache identity.
     predictable=gen.eight_prefetch_fixture()
-    pref=base.run(p,predictable,direct=True,wide_stream=True,allow_live_read=True,keys=(0xcd,0xb4,0xc4,0x8d,0xd1))
+    pref=base.run(p,predictable,direct=True,wide_stream=True,allow_live_read=True,live_read_delay=3072,keys=(0xcd,0xb4,0xc4,0x8d,0xd1))
     expected_orders=(0,8,1,9,2,10,3,11,4,5,6,7,0)
     start=10+24+45+len(expected_orders)+12*2048
     assert [d[1] for d in pref.descriptors if d[0]==0]==[start+256*(n+1) for n in expected_orders],pref.descriptors
@@ -335,4 +335,20 @@ if song[6]==3:
     print("A5 predictable cache counters:",counters)
     assert int(counters[3],16)<=1,counters
     assert int(counters[0],16)<=2 and int(counters[2],16)==0,counters
+    assert pref.idle_reads, "no actual in-play reads"
+    # An acknowledged failure during a speculative fill must halt, release
+    # timer and lease, and never publish/use the partial pattern.
+    badpf=base.run(p,predictable,direct=True,wide_stream=True,allow_live_read=True,idle_read_fail=True,keys=(0xcd,0xb4,0xc4,0x8d,0xd1))
+    assert badpf.idle_reads and badpf.acks>0 and len(badpf.descriptors)==8
+    assert badpf.host_diag and badpf.host_hw and not badpf.owned and not badpf.enabled and not badpf.bound and badpf.handler is None
+    # A late Bxx replaces the predicted next-order target. Use a unique
+    # start offset to prove that the selected order and content are correct.
+    jump=bytearray(predictable)
+    patbase=10+24+45+len(expected_orders)
+    jump[patbase+7*32+7*4:patbase+7*32+7*4+4]=bytes((0,0,11,3))
+    jump[10+24+45+len(expected_orders)-1]=7
+    jumped=base.run(p,bytes(jump),direct=True,wide_stream=True,allow_live_read=True,keys=(0xcd,0xb4,0xc4,0x8d,0xd1))
+    jump_orders=(0,)+expected_orders[3:-1]+(7,)
+    assert [d[1] for d in jumped.descriptors if d[0]==0]==[start+256*(n+1) for n in jump_orders],jumped.descriptors
+    assert not jumped.host_diag and not jumped.owned and jumped.handler is None
     print("PASS M7 A5: collision-heavy order, unique streamed offsets, bounded demand miss, clean playback")
