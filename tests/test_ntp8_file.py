@@ -7,6 +7,7 @@ class Memory(ViaMemory):
         super().__init__(program,keys=kw.pop("keys",(0xb4,0x8d,0xd9)),**kw)
         self.song=song;self.fail=fail;self.opened=False;self.quit=False
         self.ram[0xfdda]=0x60
+        self.rom_output=[]
         self.read_path=None
         self.stale = False
         self.mark=0;self.read_count=0;self.pattern_reads=[];self.playback_reads=[]
@@ -86,6 +87,7 @@ def run(program,song,previous=None,stale=False,**kw):
                 return m
         else:
             if c.pc==key_entry and not m.keys:m.keys.append(0xc1)
+            if c.pc in (0xfded,0xfdda):m.rom_output.append((c.pc,c.a))
             # py65 models instruction effects, not every external bus cycle.
             # NMOS indexed stores read the uncorrected page address before writing.
             # Inject the GLU data-port dummy read (other I/O is outside this test).
