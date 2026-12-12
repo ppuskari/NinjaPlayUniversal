@@ -141,6 +141,9 @@ picker_missing:
     PRINT picker_required
     jmp quit
 play_selected:
+    lda #0
+    sta copy_retry_used
+play_attempt:
     jsr reset_song
     PRINT chosen_msg
     jsr print_path
@@ -995,6 +998,30 @@ song_return:
 :
     jsr close_file
     jsr release_memory
+    lda song_cancelled
+    ora cleanup_timeout
+    bne no_copy_retry
+    lda copy_retry_pending
+    beq no_copy_retry
+    ; Retry a complete load only after clean halt, timer deallocation,
+    ; unbind and abort. Never retry an ambiguous command or partial copy.
+    lda #1
+    sta copy_retry_used
+    ldx #3
+save_retry_crc:
+    lda stream_crc,x
+    sta copy_retry_crc,x
+    dex
+    bpl save_retry_crc
+    ldx #2
+save_retry_size:
+    lda eof_size,x
+    sta copy_retry_size,x
+    dex
+    bpl save_retry_size
+    PRINT copy_retry_msg
+    jmp play_attempt
+no_copy_retry:
     ; A song error is not a user stop. Advance only after ownership,
     ; timer and memory cleanup have completed safely.
     lda song_cancelled
@@ -3620,6 +3647,14 @@ copy_poll:
     bcs copy_bad
     cmp #$54
     beq copy_ok
+    cmp #$f2
+    bne copy_not_verify
+    lda copy_retry_used
+    bne copy_bad
+    lda #1
+    sta copy_retry_pending
+    bne copy_bad
+copy_not_verify:
     cmp #0
     bne copy_bad
     lda KBD
@@ -4935,7 +4970,28 @@ direct_crc:
     inx
     cpx #4
     bne direct_crc
+    lda copy_retry_used
+    beq retry_identity_ok
+    ldx #3
+check_retry_crc:
+    lda stream_crc,x
+    cmp copy_retry_crc,x
+    bne retry_identity_bad
+    dex
+    bpl check_retry_crc
+    ldx #2
+check_retry_size:
+    lda eof_size,x
+    cmp copy_retry_size,x
+    bne retry_identity_bad
+    dex
+    bpl check_retry_size
+retry_identity_ok:
     clc
+    rts
+retry_identity_bad:
+    PRINT copy_changed_msg
+    sec
     rts
 direct_query_bad:
     sec
@@ -5281,6 +5337,12 @@ browser_len: .byte 0
 browser_pos: .byte 0
 play_finished: .byte 0
 song_cancelled: .byte 0
+copy_retry_pending: .byte 0
+copy_retry_used: .byte 0
+copy_retry_crc: .res 4,0
+copy_retry_size: .res 3,0
+copy_retry_msg: .byte "COPY VERIFY FAILED. RESTAGING ONCE.",13,0
+copy_changed_msg: .byte "RETRY SOURCE CHANGED. STOPPED.",13,0
 juke_skip_msg: .byte "JUKEBOX: SKIPPING FAILED SONG.",13,0
 picker_required: .byte "A4R2 MCU REQUIRED.",13,0
 picker_title: .byte "NINJAPLAY UNIVERSAL - SD NTP LIBRARY",13,"FOLDER: /",0
@@ -5299,6 +5361,7 @@ reset_song:
     sta upload_inst
     sta play_finished
     sta song_cancelled
+    sta copy_retry_pending
     sta aux_active
     sta stream_fault
     sta direct_bind_attempted
