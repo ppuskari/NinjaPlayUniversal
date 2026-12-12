@@ -2387,6 +2387,108 @@ tr_per_lo: .res 8,0
 tr_per_hi: .res 8,0
 arp_base: .res 8,0
 effect_error: .byte "ARPEGGIO NOTE OUT OF RANGE.",13,0
+; Place cold/optional effects in otherwise unused lookup-table padding.
+.macro A6_PADDING_CODE
+
+; A6: quantize emitted period to the tuned semitone table without
+; changing the continuous slide accumulator. Bounded binary search.
+porta_freq:
+    ldx track
+    lda gliss_enabled,x
+    bne gliss_search
+    jmp write_freq
+gliss_search:
+    lda #1
+    sta gliss_lo
+    lda #72
+    sta gliss_hi
+gliss_loop:
+    lda gliss_lo
+    cmp gliss_hi
+    beq gliss_emit
+    clc
+    adc gliss_hi
+    lsr
+    sta note
+    jsr calc_period
+    ldx track
+    cmp tr_per_hi,x
+    bcc gliss_lower
+    bne gliss_upper
+    lda calc_lo
+    cmp tr_per_lo,x
+    bcc gliss_lower
+    beq gliss_lower
+gliss_upper:
+    lda note
+    clc
+    adc #1
+    sta gliss_lo
+    bne gliss_loop
+gliss_lower:
+    lda note
+    sta gliss_hi
+    bne gliss_loop
+gliss_emit:
+    sta note
+    lda tr_per_lo,x
+    sta saved_period_lo
+    lda tr_per_hi,x
+    sta saved_period_hi
+    jsr note_period
+    jsr write_freq
+    ldx track
+    lda saved_period_lo
+    sta tr_per_lo,x
+    lda saved_period_hi
+    sta tr_per_hi,x
+    rts
+
+mod_other:
+    ; Classic ProTracker aliases shape 3 to square. Keep amplitude in
+    ; the existing NTP depth range; ramp rises then falls across sign.
+    cmp #1
+    beq mod_ramp
+    tya
+    jmp mod_sign
+mod_ramp:
+    lda mod_phase
+    and #32
+    beq :+
+    lda mod_index
+    eor #31
+    sta mod_index
+:
+    ; (phase * depth) / 32, rounded down, max 465. 16-bit accumulation.
+    lda #0
+    sta delta_hi
+    cpy #0
+    bne :+
+    jmp mod_sign
+:
+    clc
+    adc mod_index
+    bcc :+
+    inc delta_hi
+:
+    dey
+    bne :--
+    lsr delta_hi
+    ror
+    lsr
+    lsr
+    lsr
+    lsr
+    jmp mod_sign
+
+mod_shape: .byte 0
+vib_wave: .res 8,0
+trem_wave: .res 8,0
+gliss_enabled: .res 8,0
+gliss_lo: .byte 0
+gliss_hi: .byte 0
+
+.endmacro
 .include "frequency.inc"
 gain_table:
 .repeat 65,I
@@ -6143,101 +6245,3 @@ browser_cr:
     lda #$8d
     jmp COUT
 
-; A6 additions after aligned frequency LUTs to minimize padding growth.
-; A6: quantize emitted period to the tuned semitone table without
-; changing the continuous slide accumulator. Bounded binary search.
-porta_freq:
-    ldx track
-    lda gliss_enabled,x
-    bne gliss_search
-    jmp write_freq
-gliss_search:
-    lda #1
-    sta gliss_lo
-    lda #72
-    sta gliss_hi
-gliss_loop:
-    lda gliss_lo
-    cmp gliss_hi
-    beq gliss_emit
-    clc
-    adc gliss_hi
-    lsr
-    sta note
-    jsr calc_period
-    ldx track
-    cmp tr_per_hi,x
-    bcc gliss_lower
-    bne gliss_upper
-    lda calc_lo
-    cmp tr_per_lo,x
-    bcc gliss_lower
-    beq gliss_lower
-gliss_upper:
-    lda note
-    clc
-    adc #1
-    sta gliss_lo
-    bne gliss_loop
-gliss_lower:
-    lda note
-    sta gliss_hi
-    bne gliss_loop
-gliss_emit:
-    sta note
-    lda tr_per_lo,x
-    sta saved_period_lo
-    lda tr_per_hi,x
-    sta saved_period_hi
-    jsr note_period
-    jsr write_freq
-    ldx track
-    lda saved_period_lo
-    sta tr_per_lo,x
-    lda saved_period_hi
-    sta tr_per_hi,x
-    rts
-
-mod_other:
-    ; Classic ProTracker aliases shape 3 to square. Keep amplitude in
-    ; the existing NTP depth range; ramp rises then falls across sign.
-    cmp #1
-    beq mod_ramp
-    tya
-    jmp mod_sign
-mod_ramp:
-    lda mod_phase
-    and #32
-    beq :+
-    lda mod_index
-    eor #31
-    sta mod_index
-:
-    ; (phase * depth) / 32, rounded down, max 465. 16-bit accumulation.
-    lda #0
-    sta delta_hi
-    cpy #0
-    bne :+
-    jmp mod_sign
-:
-    clc
-    adc mod_index
-    bcc :+
-    inc delta_hi
-:
-    dey
-    bne :--
-    lsr delta_hi
-    ror
-    lsr
-    lsr
-    lsr
-    lsr
-    jmp mod_sign
-
-mod_shape: .byte 0
-vib_wave: .res 8,0
-trem_wave: .res 8,0
-gliss_enabled: .res 8,0
-gliss_lo: .byte 0
-gliss_hi: .byte 0
