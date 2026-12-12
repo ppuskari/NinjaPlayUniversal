@@ -44,9 +44,12 @@ choose:
     jmp quit
 :
     cmp #'A'
-    beq aux_choose
+    beq :+
     cmp #'a'
-    beq aux_choose
+    bne :++
+:
+    jmp aux_choose
+:
     cmp #'B'
     beq aux_demand_choose
     cmp #'b'
