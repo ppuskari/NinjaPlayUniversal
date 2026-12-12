@@ -4,18 +4,18 @@ import pathlib,sys,zlib
 import test_ntp8_file as base
 Original=base.Memory
 class StreamMemory(Original):
-    def __init__(self,program,song,bind_fail=False,**kw):
+    def __init__(self,program,song,bind_fail=False,wide_stream=False,**kw):
         super().__init__(program,song,**kw)
         self.args=bytearray(4);self.seq=0;self.rc=0;self.staged=bytearray()
         self.size=0;self.owned=False;self.scanned=False;self.bound=False;self.enabled=False
-        self.commands=[];self.descriptors=[];self.active_desc={};self.bind_fail=bind_fail
+        self.commands=[];self.descriptors=[];self.active_desc={};self.bind_fail=bind_fail;self.wide_stream=wide_stream
     def __getitem__(self,a):
         if a==0xc0b0:return ord('M')
         if a==0xc0b1:return ord('B')
         if a==0xc0b3:return 2
         if a in (0xc0ba,0xc0bb):return self.seq
         if a==0xc0bc:return self.rc
-        if a==0xc0c9:return 0x24|(0x40 if self.enabled else 0)
+        if a==0xc0c9:return 0x24|(0x40 if self.enabled else 0)|(0x80 if self.wide_stream else 0)
         if a==0xc0cd:return 0xd1
         return super().__getitem__(a)
     def __setitem__(self,a,v):
@@ -46,6 +46,8 @@ class StreamMemory(Original):
         if a==0xc0ca and v in (0x10,0x20):
             if v==0x10:assert self.bound
             self.enabled=v==0x10;return
+        if a==0xc0c1 and self.enabled and not self.ctrl&64 and self.ptr==0xe7:
+            assert v<(8 if self.wide_stream else 4), 'descriptor alias'
         if a==0xc0c1 and self.enabled and not self.ctrl&64 and self.ptr==0xf1:
             if not v:self.active_desc.pop(self.reg[0xe7],None)
         if a==0xc0c1 and self.enabled and not self.ctrl&64 and self.ptr==0xf1 and v:
@@ -55,7 +57,7 @@ class StreamMemory(Original):
             assert p<e<=self.size and (v==1 or l+8<=e)
             self.descriptors.append((self.reg[0xe7],p,e,l,v))
             self.active_desc[self.reg[0xe7]]=v
-        if a==0xc0c1 and self.enabled and not self.ctrl&64 and 0xa0<=self.ptr<0xa8 and not v&1:
+        if a==0xc0c1 and self.enabled and not self.ctrl&64 and 0xa0<=self.ptr<(0xb0 if self.wide_stream else 0xa8) and not v&1:
             if self.ptr&1:assert self.bound and self.active_desc.get((self.ptr-0xa0)//2) and self.reg[0xc0+self.ptr-0xa0]==9
             else:assert (self.ptr-0xa0)//2 not in self.active_desc
         super().__setitem__(a,v)
