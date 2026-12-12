@@ -1,0 +1,43 @@
+name: M7 eight-channel boot disk
+on:
+  push:
+    branches: ['petar/m7-ntp-eight-resident-a1']
+    paths: ['players/ntp8-6502/**','tools/package_m7_disk.py','.github/workflows/m7-disk.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  disk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: sudo apt-get update && sudo apt-get install -y cc65
+      - run: python players/ntp8-6502/build.py --out build-direct
+      - run: python players/ntp8-6502/make_stream_fixture.py build-direct
+      - name: Retrieve pinned ProDOS base
+        run: |
+          curl --fail --location --retry 3 -o base.po https://raw.githubusercontent.com/ppuskari/a2media.system/db8b61d22b2162c294c295c40a55d8540ccbea8c/disks/A2MEDIA-ProDOS243.po
+          test "$(git hash-object base.po)" = 72d30c531acad43fc7b17acd54e140ab763c08d4
+      - run: python tools/package_m7_disk.py --base base.po --system build-direct/NTP8.SYSTEM --fixture build-direct/STREAM.EIGHT.RESIDENT.NTP
+      - uses: actions/upload-artifact@v4
+        with:
+          name: M7-EIGHT-A1
+          path: |
+            disks/M7-EIGHT-A1.zip
+            disks/M7-EIGHT-A1.PO
+            build-direct/NTP8.SYSTEM
+            build-direct/STREAM.EIGHT.RESIDENT.NTP
+      - name: Retain generated disk and fixture in repository
+        run: |
+          cp build-direct/STREAM.EIGHT.RESIDENT.NTP disks/
+          cp build-direct/NTP8.SYSTEM disks/NTPDIAG.SYSTEM
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f disks/M7-EIGHT-A1.PO disks/M7-EIGHT-A1.zip disks/NTPDIAG.SYSTEM disks/STREAM.EIGHT.RESIDENT.NTP
+          if ! git diff --cached --quiet; then
+            git commit -m "Retain verified M7 A1 boot disk and test fixture"
+            git push origin HEAD:refs/heads/petar/m7-ntp-eight-resident-a1
+          fi
