@@ -4970,6 +4970,11 @@ direct_crc:
     inx
     cpx #4
     bne direct_crc
+    jmp retry_identity_check
+direct_query_bad:
+    sec
+    rts
+retry_identity_check:
     lda copy_retry_used
     beq retry_identity_ok
     ldx #3
@@ -4991,9 +4996,6 @@ retry_identity_ok:
     rts
 retry_identity_bad:
     PRINT copy_changed_msg
-    sec
-    rts
-direct_query_bad:
     sec
     rts
 direct_stage_msg: .byte "MCU SD LOAD AND VERIFY. ESC ABORTS.",13,0
