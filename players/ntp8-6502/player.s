@@ -1423,7 +1423,7 @@ playback_started: .byte 0
 timeout: .byte 0
 cleanup_timeout: .byte 0
 allow_stale: .byte 0
-prompt: .byte 13,"NINJAPLAY A6R1",13,"DOC SAMPLES REPLACED ON PLAY",13,"A=AUX B=DEMAND M=COPY T=STALE",13,"L=MEDIA SLOT (DEFAULT 3)",13,"DOC/MB SLOT 1-7: ",0
+prompt: .byte 13,"NINJAPLAY A6R2",13,"DOC SAMPLES REPLACED ON PLAY",13,"A=AUX B=DEMAND M=COPY T=STALE",13,"L=MEDIA SLOT (DEFAULT 3)",13,"DOC/MB SLOT 1-7: ",0
 stale_allowed: .byte 0
 busy_msg: .byte "NO IDLE-LOOKING T1. CHECK MB IOSEL.",13,0
 stale_msg: .byte "STALE T1 OVERRIDE. NO OTHER TIMER USER.",13,0
@@ -2600,21 +2600,36 @@ init_pairs:
     bne :+
     jmp score_invalid
 :
-    ; Eight 2KiB or sixteen 1KiB patterns fit resident. Larger 8-track
-    ; scores use the SDRAM snapshot and eight direct-mapped cache slots.
-    ldx song+5
-    cpx #8
-    bne four_cache_limit
-    cmp #9
-    bcc :+
-    bcs enable_cache
-four_cache_limit:
+    ; A6R2: every non-AUX score uses the same immutable SDRAM cache.
+    ; Keep the small-score resident path and exact existing thresholds.
+    ldx #15
+    ldy #4
     cmp #17
-    bcc :+
+    pha
+    lda song+5
+    cmp #8
+    bne :+
+    ldx #7
+    ldy #8
+:
+    stx cache_mask
+    sty cache_pages
+    tya
+    asl
+    sta cache_slices
+    pla
+    cpy #8
+    bne :+
+    cmp #9
+    bcc cache_size_done
+    bcs enable_cache
+:
+    cmp #17
+    bcc cache_size_done
 enable_cache:
     lda #1
     sta cache_mode
-:
+cache_size_done:
     lda song+8
     bne :+
     jmp score_invalid
@@ -2750,16 +2765,6 @@ capability_missing:
     sec
     rts
 capability_ok:
-    ; Stream-only songs use verified whole-file SDRAM staging after consent.
-    lda cache_mode
-    beq :+
-    lda song+5
-    cmp #8
-    beq :+
-    lda aux_active
-    bne :+
-    jmp close_format
-:
     ; Host parser/score validation stays authoritative. The MCU checks
     ; byte predicates on the same CRC-verified snapshot before any DOC write.
     lda #1
@@ -2853,17 +2858,6 @@ mark_bitmap:
     sta $bf64,x
     dex
     bpl mark_bitmap
-    lda cache_mode
-    beq all_reserved
-    lda song+5
-    cmp #8
-    beq all_reserved
-    lda aux_active
-    bne all_reserved
-    ; $AC00-$AFFF is the only MLI read destination during playback.
-    ; All 16 cache slots and normalized header remain protected.
-    lda #$f0
-    sta $bf6d
 all_reserved:
     lda #1
     sta reserved
@@ -3228,11 +3222,7 @@ order_read:
     cmp #8
     beq eight_cache_preflight
     lda aux_requested
-    bne :+
-    jmp invalid
-:
-    lda aux_requested
-    beq :+
+    beq eight_cache_preflight
     jsr aux_prepare
     bcc :+
     PRINT aux_failed_msg
@@ -4084,34 +4074,18 @@ stream_required: .byte 0
 stream_track_limit: .byte 4
 stream_required_msg: .byte "STREAMED INSTRUMENT NEEDS M6C.",13,0
 
-; Validate every disk pattern before consent, warm the first sixteen slots.
-; PATSTAGE never overlaps the protected cache or header. During playback
-; only the main foreground calls MLI; IRQ handler never touches file state.
+; Optional legacy AUX mode only: temporary pattern at $AC00 never
+; overlaps either of the two live AUX buffers at $7000/$7400.
 validate_cached_score:
     lda #0
     sta cache_pattern
-    ldx #15
-    lda #$ff
-cache_clear:
-    sta cache_tag,x
-    dex
-    bpl cache_clear
 validate_next_pattern:
     jsr read_pattern
     bcs cache_bad
     jsr validate_pattern_stage
     bcs cache_bad
-    lda aux_active
-    beq :+
     jsr aux_save_pattern
     bcs cache_bad
-    jmp skip_warm
-:
-    lda cache_pattern
-    cmp #16
-    bcs skip_warm
-    jsr cache_install
-skip_warm:
     inc cache_pattern
     lda cache_pattern
     cmp song+7
@@ -4142,112 +4116,13 @@ validate_pattern_stage:
     adc #4
     sta pattern_end_hi
     jmp cell_check
-cache_install:
-    lda cache_pattern
-    and #15
-    tax
-    lda cache_pattern
-    sta cache_tag,x
-    txa
-    asl
-    asl
-    clc
-    adc #>PATCACHE
-    sta cache_dest_hi
-    sta cache_store+2
-    lda #>PATSTAGE
-    sta cache_read+2
-    ldx #4
-    ldy #0
-cache_copy:
-cache_read:
-    lda PATSTAGE,y
-cache_store:
-    sta PATCACHE,y
-    iny
-    bne cache_copy
-    inc cache_read+2
-    inc cache_store+2
-    dex
-    bne cache_copy
-    rts
 cache_select:
     sta cache_pattern
-    ldx song+5
-    cpx #8
-    bne :+
-    jmp eight_cache_select
-:
     ldx aux_active
     beq :+
     jmp aux_select
 :
-    and #15
-    tax
-    lda cache_tag,x
-    cmp cache_pattern
-    beq cache_hit
-    ; Compute 24-bit absolute pattern position (base + pattern*1024).
-    ; File stays open until QUIT. SET_MARK is $CE, never SET_EOF $D0.
-    lda pattern_file_base
-    sta mark_pos
-    lda #0
-    sta cache_shift_hi
-    lda cache_pattern
-    asl
-    rol cache_shift_hi
-    asl
-    rol cache_shift_hi
-    clc
-    adc pattern_file_base+1
-    sta mark_pos+1
-    lda cache_shift_hi
-    adc pattern_file_base+2
-    sta mark_pos+2
-    jsr direct_seek
-    bcc :+
-    jmp cache_bad
-:
-    ldx #2
-sync_seek_pos:
-    lda mark_pos,x
-    sta file_pos,x
-    dex
-    bpl sync_seek_pos
-    jsr read_pattern
-    bcc :+
-    jmp cache_bad
-:
-    jsr validate_pattern_stage
-    bcc :+
-    jmp cache_bad
-:
-    jsr cache_install
-cache_hit:
-    lda cache_pattern
-    and #15
-    asl
-    asl
-    clc
-    adc #>PATCACHE
-    sta cache_dest_hi
-    ; Row address = slot base + row*16.
-    lda row_count
-    asl
-    asl
-    asl
-    asl
-    sta read_cell+1
-    lda row_count
-    lsr
-    lsr
-    lsr
-    lsr
-    clc
-    adc cache_dest_hi
-    sta read_cell+2
-    clc
-    rts
+    jmp eight_cache_select
 ; A5: 8 x 2KiB cache at $7000..$AFFF. Never use PATSTAGE for
 ; eight-track scores. No aux required.
 pattern_pages24:
@@ -4265,7 +4140,7 @@ pattern_pages24:
 validate_eight_cache:
     lda #0
     sta cache_pattern
-    ldx #7
+    ldx cache_mask
     lda #$ff
 :
     sta cache_tag,x
@@ -4273,7 +4148,7 @@ validate_eight_cache:
     bpl :-
 eight_preflight_loop:
     lda cache_pattern
-    and #7
+    and cache_mask
     tax
     jsr eight_cache_read
     bcs eight_cache_bad
@@ -4287,7 +4162,11 @@ eight_cache_addr:
     txa
     asl
     asl
+    ldy cache_pages
+    cpy #8
+    bne :+
     asl
+:
     clc
     adc #>PATCACHE
     sta cache_dest_hi
@@ -4302,7 +4181,7 @@ eight_cache_read:
     lda #0
     sta read_addr
     sta request
-    lda #8
+    lda cache_pages
     sta request+1
     jsr read_exact
     bcs eight_cache_bad
@@ -4313,7 +4192,7 @@ eight_cache_read:
     lda cache_dest_hi
     sta read_cell+2
     clc
-    adc #8
+    adc cache_pages
     sta pattern_end_hi
     jsr cell_check
     bcs eight_cache_bad
@@ -4353,12 +4232,20 @@ eight_cache_hit:
     asl
     asl
     asl
+    ldy cache_pages
+    cpy #8
+    bne :+
     asl
+:
     sta read_cell+1
     lda row_count
     lsr
     lsr
     lsr
+    cpy #8
+    beq :+
+    lsr
+:
     clc
     adc cache_dest_hi
     sta read_cell+2
@@ -4367,7 +4254,7 @@ eight_cache_hit:
 ; A5: eight associative slots, prefer natural modulo slot unless it is
 ; the current pattern. No IRQ-side I/O. Partial fills are never published.
 eight_find:
-    ldx #7
+    ldx cache_mask
 :
     lda cache_tag,x
     cmp cache_pattern
@@ -4379,13 +4266,13 @@ eight_find_done:
     rts
 eight_victim:
     lda cache_pattern
-    and #7
+    and cache_mask
     tax
     cpx eight_current
     bne :+
     inx
     txa
-    and #7
+    and cache_mask
     tax
 :
     rts
@@ -4406,9 +4293,6 @@ eight_seek:
 pf_plan:
     lda cache_mode
     beq pf_plan_done
-    lda song+5
-    cmp #8
-    bne pf_plan_done
     ldx order_index
     inx
     lda flow_kind
@@ -4485,8 +4369,10 @@ pf_slice:
     sta cache_pattern
     ldx pf_slot
     jsr eight_cache_addr
-    lda pf_chunk
-    and #15
+    lda cache_slices
+    sec
+    sbc #1
+    and pf_chunk
     lsr
     pha
     lda #0
@@ -4497,7 +4383,7 @@ pf_slice:
     adc cache_dest_hi
     sta read_addr+1
     lda pf_chunk
-    cmp #16
+    cmp cache_slices
     bcs pf_validate
     lda read_addr+1
     sec
@@ -4537,8 +4423,9 @@ pf_validate:
     bcs pf_slice_bad
 pf_progress:
     inc pf_chunk
-    lda pf_chunk
-    cmp #32
+    lda cache_slices
+    asl
+    cmp pf_chunk
     bne :+
     ldx pf_slot
     lda pf_target
@@ -4560,6 +4447,9 @@ pf_budget: .byte 0
 pf_page: .byte 0
 cache_misses: .word 0
 cache_mode: .byte 0
+cache_mask: .byte 7
+cache_pages: .byte 8
+cache_slices: .byte 16
 cache_pattern: .byte 0
 cache_shift_hi: .byte 0
 cache_dest_hi: .byte 0
