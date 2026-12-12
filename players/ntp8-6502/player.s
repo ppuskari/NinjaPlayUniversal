@@ -51,6 +51,10 @@ choose:
     beq aux_demand_choose
     cmp #'b'
     beq aux_demand_choose
+    cmp #'L'
+    bne :+
+    jmp mailbox_choose
+:
     cmp #'M'
     bne :+
     lda #1
@@ -113,6 +117,26 @@ aux_confirm_mode:
     jsr aux_consent
     jmp choose
 ready:
+    lda slot_offset
+    cmp mailbox_offset
+    beq picker_missing
+mbfix0:
+    lda SMB
+    cmp #'M'
+    bne picker_missing
+mbfix1:
+    lda SMB+1
+    cmp #'B'
+    bne picker_missing
+mbfix2:
+    lda SMB+2
+    cmp #1
+    bne picker_missing
+mbfix3:
+    lda SMB+15
+    cmp #$a5
+    bne picker_missing
+    inc mailbox_valid
     lda #$41
     jsr stream_cmd
     bcs picker_missing
@@ -1047,12 +1071,8 @@ no_copy_retry:
 quit:
     jsr stream_cleanup
     jsr release_memory
-    lda SMB
-    cmp #'M'
-    bne :+
-    lda SMB+1
-    cmp #'B'
-    bne :+
+    lda mailbox_valid
+    beq :+
     lda #$24
     jsr stream_cmd
 :
@@ -1400,7 +1420,7 @@ playback_started: .byte 0
 timeout: .byte 0
 cleanup_timeout: .byte 0
 allow_stale: .byte 0
-prompt: .byte 13,"NINJAPLAY A4R2 - 80 COL SD LIBRARY",13,"SHARED: DOC VOICES/SAMPLES REPLACED ON PLAY.",13,"A=AUX PREFETCH B=AUX DEMAND M=MCU COPY T=STALE T1",13,"SELECT DOC/MB SLOT 1-7: ",0
+prompt: .byte 13,"NINJAPLAY A6R1",13,"DOC SAMPLES REPLACED ON PLAY",13,"A=AUX B=DEMAND M=COPY T=STALE",13,"L=MEDIA SLOT (DEFAULT 3)",13,"DOC/MB SLOT 1-7: ",0
 stale_allowed: .byte 0
 busy_msg: .byte "NO IDLE-LOOKING T1. CHECK MB IOSEL.",13,0
 stale_msg: .byte "STALE T1 OVERRIDE ENABLED. NO OTHER TIMER USER.",13,0
@@ -3572,10 +3592,12 @@ direct_read_next:
     ldx #2
 direct_read_args:
     lda file_pos,x
+mbfix4:
     sta SMB+8,x
     dex
     bpl direct_read_args
     lda #0
+mbfix5:
     sta SMB+11
     lda #$3f
     jsr stream_cmd
@@ -3633,8 +3655,10 @@ direct_read_bad:
     sec
     rts
 direct_reply_byte:
+mbfix6:
     lda SMB+3
     bpl direct_read_bad
+mbfix7:
     lda SMB+5
     clc
     rts
@@ -3752,10 +3776,12 @@ wave_send:
     bne wave_bad
     ldx #0
 wave_send_byte:
+mbfix8:
     lda SMB+3
     and #2
     beq wave_bad
     lda wave_request,x
+mbfix9:
     sta SMB+5
     inx
     cpx #7
@@ -3829,10 +3855,12 @@ diag_msg: .byte "LAST ERROR STAGE/RC: ",0
 diag_report:
     ; Capture before diagnostics overwrite command/ACK state. Even if
     ; mailbox itself is broken, the browser retains stage and result.
+mbfix10:
     lda SMB+3
     sta diag_hw
     lda ss_seq
     sta diag_hw+1
+mbfix11:
     lda SMB+11
     sta diag_hw+2
     ldx slot_offset
@@ -3840,29 +3868,39 @@ diag_report:
     sta diag_hw+3
     lda diag_stage
     sta diag_saved
+mbfix12:
     sta SMB+8
     lda upload_inst
+mbfix13:
     sta SMB+9
     lda ss_last_cmd
+mbfix14:
     sta SMB+10
+mbfix15:
     lda SMB+12
     sta diag_rc
+mbfix16:
     sta SMB+11
     lda #$4a
     jsr stream_cmd
     ldx #3
 diag_hw_send:
     lda diag_hw,x
+mbfix17:
     sta SMB+8,x
     dex
     bpl diag_hw_send
     lda #$4b
     jmp stream_cmd
 phase_marker:
+mbfix18:
     sta SMB+8
     lda #0
+mbfix19:
     sta SMB+9
+mbfix20:
     sta SMB+10
+mbfix21:
     sta SMB+11
     lda #$45
     jmp stream_cmd
@@ -5180,17 +5218,10 @@ stream_seek_sample:
     rts
 ; Type9 has no zero stop markers through its declared loop end. Type8
 ; preserves native one-shot zero semantics. Validate before any DOC write.
-; Slot 3 media ABI. Keep the selected DOC slot separate.
+; Validated relocatable media ABI. Keep selected DOC slot separate.
 direct_open:
-    lda slot_offset
-    cmp #$30
+    lda mailbox_valid
     beq direct_open_bad
-    lda SMB
-    cmp #'M'
-    bne direct_open_bad
-    lda SMB+1
-    cmp #'B'
-    bne direct_open_bad
     lda #$3c
     jsr stream_cmd
     bcs direct_open_bad
@@ -5199,10 +5230,14 @@ direct_open:
     jsr send_path
     bcs direct_open_bad
     lda #0
+mbfix22:
     sta SMB+9
+mbfix23:
     sta SMB+10
+mbfix24:
     sta SMB+11
     lda #1
+mbfix25:
     sta SMB+8
     lda #$3d
     jsr stream_cmd
@@ -5226,18 +5261,22 @@ send_path:
     beq direct_path_end
 direct_path:
     iny
+mbfix26:
     lda SMB+3
     and #2
     beq direct_open_bad
     lda path,y
+mbfix27:
     sta SMB+5
     cpy path
     bne direct_path
 direct_path_end:
+mbfix28:
     lda SMB+3
     and #2
     beq direct_open_bad
     lda #0
+mbfix29:
     sta SMB+5
     clc
     rts
@@ -5358,6 +5397,7 @@ stream_stage_file:
     ldx #3
 ss_bind_args:
     lda stream_crc,x
+mbfix30:
     sta SMB+8,x
     dex
     bpl ss_bind_args
@@ -5382,17 +5422,21 @@ stream_cmd:
     sec
     rts
 :
+mbfix31:
     lda SMB+10
     clc
     adc #1
     sta ss_seq
     pla
+mbfix32:
     sta SMB+4
     jsr ss_idle
     bcs ss_cmd_bad
+mbfix33:
     lda SMB+11
     cmp ss_seq
     bne ss_cmd_bad
+mbfix34:
     lda SMB+12
     clc
     rts
@@ -5403,6 +5447,7 @@ ss_idle:
     ldx #0
     ldy #0
 ss_idle_loop:
+mbfix35:
     lda SMB+3
     and #4
     beq ss_idle_done
@@ -5413,6 +5458,7 @@ ss_idle_loop:
     sec
     rts
 ss_idle_done:
+mbfix36:
     lda SMB+3
     and #$40
     bne ss_cmd_bad
@@ -5605,12 +5651,16 @@ stream_failure_report:
     ; Capture before any cleanup command overwrites the result.
     lda ss_last_cmd
     sta ss_report
+mbfix37:
     lda SMB+3
     sta ss_report+1
+mbfix38:
     lda SMB+10
     sta ss_report+2
+mbfix39:
     lda SMB+11
     sta ss_report+3
+mbfix40:
     lda SMB+12
     sta ss_report+4
     ldx slot_offset
@@ -5689,7 +5739,7 @@ copy_retry_size: .res 3,0
 copy_retry_msg: .byte "COPY VERIFY FAILED. RESTAGING ONCE.",13,0
 copy_changed_msg: .byte "RETRY SOURCE CHANGED. STOPPED.",13,0
 juke_skip_msg: .byte "JUKEBOX: SKIPPING FAILED SONG.",13,0
-picker_required: .byte "A4R2 MCU REQUIRED.",13,0
+picker_required: .byte "CHECK MEDIA SLOT / MCU.",13,0
 picker_title: .byte "NINJAPLAY UNIVERSAL - SD NTP LIBRARY",13,"FOLDER: /",0
 picker_help: .byte 13,"U/D OR ARROWS  RETURN PLAY/OPEN  J JUKEBOX",13,"F/G PAGE  B PARENT  L RELOAD  Q QUIT",13,0
 picker_error: .byte 13,"DIRECTORY ERROR. L RELOAD OR B PARENT.",13,0
@@ -5780,15 +5830,19 @@ browser_seek:
     bcs browser_seek_bad
     cmp #0
     bne browser_seek_bad
+mbfix41:
     lda SMB+3
     and #2
     beq browser_seek_bad
     lda browser_page
+mbfix42:
     sta SMB+5
+mbfix43:
     lda SMB+3
     and #2
     beq browser_seek_bad
     lda browser_page+1
+mbfix44:
     sta SMB+5
     lda #$2b
     jsr stream_cmd
@@ -6245,3 +6299,93 @@ browser_cr:
     lda #$8d
     jmp COUT
 
+
+
+; Explicit slot choice avoids touching arbitrary disk/serial soft switches.
+; Patch only known instruction operands, never scan executable bytes.
+mailbox_choose:
+    PRINT mailbox_prompt
+    jsr key
+    cmp #'1'
+    bcc mb_choice_done
+    cmp #'8'
+    bcs mb_choice_done
+    and #7
+    asl
+    asl
+    asl
+    asl
+    sta mailbox_offset
+    ora #$80
+    sta mb_base
+    ldx #0
+mb_patch_loop:
+    lda mb_operands,x
+    sta mb_patch_read+1
+    sta mb_patch_write+1
+    inx
+    lda mb_operands,x
+    sta mb_patch_read+2
+    sta mb_patch_write+2
+    inx
+mb_patch_read:
+    lda $ffff
+    and #15
+    ora mb_base
+mb_patch_write:
+    sta $ffff
+    cpx #mb_operands_end-mb_operands
+    bcc mb_patch_loop
+mb_choice_done:
+    jmp choose
+mailbox_offset: .byte $30
+mailbox_valid: .byte 0
+mb_base: .byte $b0
+mailbox_prompt: .byte 13,"MEDIA SLOT 1-7: ",0
+mb_operands:
+    .word mbfix0+1
+    .word mbfix1+1
+    .word mbfix2+1
+    .word mbfix3+1
+    .word mbfix4+1
+    .word mbfix5+1
+    .word mbfix6+1
+    .word mbfix7+1
+    .word mbfix8+1
+    .word mbfix9+1
+    .word mbfix10+1
+    .word mbfix11+1
+    .word mbfix12+1
+    .word mbfix13+1
+    .word mbfix14+1
+    .word mbfix15+1
+    .word mbfix16+1
+    .word mbfix17+1
+    .word mbfix18+1
+    .word mbfix19+1
+    .word mbfix20+1
+    .word mbfix21+1
+    .word mbfix22+1
+    .word mbfix23+1
+    .word mbfix24+1
+    .word mbfix25+1
+    .word mbfix26+1
+    .word mbfix27+1
+    .word mbfix28+1
+    .word mbfix29+1
+    .word mbfix30+1
+    .word mbfix31+1
+    .word mbfix32+1
+    .word mbfix33+1
+    .word mbfix34+1
+    .word mbfix35+1
+    .word mbfix36+1
+    .word mbfix37+1
+    .word mbfix38+1
+    .word mbfix39+1
+    .word mbfix40+1
+    .word mbfix41+1
+    .word mbfix42+1
+    .word mbfix43+1
+    .word mbfix44+1
+mb_operands_end:
