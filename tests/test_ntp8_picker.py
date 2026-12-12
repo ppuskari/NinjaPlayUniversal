@@ -234,6 +234,23 @@ if song[6]==3:
         assert starts.count(14)>=2,starts
         assert not eight.host_diag,eight.host_diag
         assert all(v&1 for v in eight.reg[0xa0:0xc0])
-    rejected=base.run(p,eight_fixture(patterns=9),direct=True,keys=(0xb4,0xc4,0x8d,0xd1))
-    assert not rejected.writes and not rejected.vwrites and not rejected.owned
-    print("PASS M7 A1: v0/v1/v2 eight resident channels, high-track flow, MCU copy, cleanup, reject oversize")
+    print("PASS M7 A1: v0/v1/v2 eight resident channels, high-track flow, MCU copy, cleanup")
+    import importlib.util
+    spec=importlib.util.spec_from_file_location("m7_fixture",pathlib.Path(__file__).resolve().parents[1]/"players/ntp8-6502/make_stream_fixture.py")
+    gen=importlib.util.module_from_spec(spec);spec.loader.exec_module(gen)
+    hybrid=base.run(p,gen.eight_a2_fixture(),direct=True,keys=(0xcd,0xb4,0xc4,0x8d,0xd1))
+    assert hybrid.mli==[0x40,0x41,0x65],hybrid.mli
+    assert {d[0] for d in hybrid.descriptors}==set(range(4)),hybrid.descriptors
+    starts={r-0xa0 for r,v in hybrid.events if 0xa0<=r<0xc0 and not v&1}
+    assert {1,3,5,7,8,10,12,14}<=starts,starts
+    assert not hybrid.owned and not hybrid.bound and not hybrid.host_diag
+    assert not any(r==0xe7 and v>=4 for r,v in hybrid.events)
+    cached=base.run(p,gen.eight_a2_fixture(12,False),direct=True,keys=(0xcd,0xb4,0xc4,0x8d,0xd1))
+    assert cached.mli==[0x40,0x41,0x65],cached.mli
+    starts=[r-0xa0 for r,v in cached.events if 0xa0<=r<0xc0 and not v&1]
+    assert starts.count(14)==13,starts
+    assert not cached.owned and not cached.bound and not cached.host_diag
+    for invalid in (gen.eight_a2_fixture(bad_high=True),gen.eight_a2_fixture(9,True)):
+        rejected=base.run(p,invalid,direct=True,keys=(0xb4,0xc4,0x8d,0xd1))
+        assert not rejected.writes and not rejected.vwrites and not rejected.owned
+    print("PASS M7 A2: eight-track hybrid, 12-pattern cache + revisit, no high descriptor alias, safe reject")
