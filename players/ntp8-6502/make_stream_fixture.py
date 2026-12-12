@@ -102,6 +102,31 @@ def eight_prefetch_fixture():
         data[off+7*32+7*4:off+7*32+7*4+4]=bytes((0,0,13,0))
     return bytes(data)
 
+def eight_effect_fixture(streamed=False):
+    """A6 original test: square/ramp/continuous vibrato, square/ramp
+    tremolo, glissando vs linear portamento, and reference sine."""
+    data=bytearray(eight_a2_fixture(1,streamed,all_stream=streamed))
+    base=10+24+15*data[6]+1
+    data[base:base+2048]=bytes(2048)
+    def cell(row,track,n=0,i=0,e=0,x=0):
+        at=base+row*32+track*4
+        data[at:at+4]=bytes((n,i,e,x))
+    for t in range(8):
+        cell(0,t,25,2 if streamed else 1)
+    for t,param in enumerate((0x42,0x41,0x46,0x72,0x71,0x31,0x30,0x40)):
+        cell(1,t,e=14,x=param)
+    for t in (0,1,2,3,4,7):
+        effect=7 if t in (3,4) else 4
+        cell(2,t,e=effect,x=0x8f)
+        cell(3,t,e=effect)
+    for t in (5,6):
+        cell(2,t,37,e=3,x=4)
+        cell(3,t,e=5,x=1)
+        cell(4,t,e=14,x=0x30)
+        cell(5,t,e=3)
+    cell(6,7,e=15,x=0)
+    return bytes(data)
+
 if __name__=='__main__':
     out=Path(sys.argv[1]);out.mkdir(exist_ok=True,parents=True)
     (out/'STREAM.NTP').write_bytes(fixture())
@@ -113,3 +138,4 @@ if __name__=='__main__':
     (out/'STREAM.EIGHT.FULL.NTP').write_bytes(eight_a2_fixture(all_stream=True))
     (out/'STREAM.EIGHT.LONG.NTP').write_bytes(eight_a2_fixture(12,True,all_stream=True))
     (out/'STREAM.EIGHT.PREFETCH.NTP').write_bytes(eight_prefetch_fixture())
+    (out/'STREAM.EIGHT.EFFECTS.NTP').write_bytes(eight_effect_fixture(True))
