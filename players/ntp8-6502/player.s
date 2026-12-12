@@ -2635,6 +2635,9 @@ mark_bitmap:
     bpl mark_bitmap
     lda cache_mode
     beq all_reserved
+    lda song+5
+    cmp #8
+    beq all_reserved
     lda aux_active
     bne all_reserved
     ; $AC00-$AFFF is the only MLI read destination during playback.
