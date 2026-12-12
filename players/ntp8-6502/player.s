@@ -456,9 +456,12 @@ clear_tracks:
     sta vib_rate,x
     sta vib_depth,x
     sta vib_phase,x
+    sta vib_wave,x
+    sta gliss_enabled,x
     sta trem_rate,x
     sta trem_depth,x
     sta trem_phase,x
+    sta trem_wave,x
     sta sounding,x
     sta retrig_count,x
     sta cut_count,x
@@ -1767,6 +1770,9 @@ vib_keep_rate:
     beq vib_keep_depth
     sta vib_depth,x
 vib_keep_depth:
+    lda vib_wave,x
+    and #4
+    bne setup_done
     lda #0
     sta vib_phase,x
     rts
@@ -1786,6 +1792,9 @@ trem_keep_rate:
     beq trem_keep_depth
     sta trem_depth,x
 trem_keep_depth:
+    lda trem_wave,x
+    and #4
+    bne setup_done
     lda #0
     sta trem_phase,x
 setup_done:
@@ -1854,7 +1863,7 @@ fx_porta:
     bcs long_skip_19
     jmp porta_skip
 long_skip_19:
-    jsr write_freq
+    jsr porta_freq
 porta_skip:
     jmp fx_next
 fx_porta_vol:
@@ -1867,14 +1876,69 @@ fx_porta_vol:
     bcs long_skip_20
     jmp porta_skip
 long_skip_20:
-    jsr write_freq
+    jsr porta_freq
     jmp fx_next
-; A=phase (0..63), Y=depth (0..15), result signed 8-bit sine delta.
+; A6: quantize emitted period to the tuned semitone table without
+; changing the continuous slide accumulator. Bounded binary search.
+porta_freq:
+    ldx track
+    lda gliss_enabled,x
+    bne gliss_search
+    jmp write_freq
+gliss_search:
+    lda #1
+    sta gliss_lo
+    lda #72
+    sta gliss_hi
+gliss_loop:
+    lda gliss_lo
+    cmp gliss_hi
+    beq gliss_emit
+    clc
+    adc gliss_hi
+    lsr
+    sta note
+    jsr calc_period
+    cmp tr_per_hi,x
+    bcc gliss_lower
+    bne gliss_upper
+    lda calc_lo
+    cmp tr_per_lo,x
+    bcc gliss_lower
+    beq gliss_lower
+gliss_upper:
+    lda note
+    clc
+    adc #1
+    sta gliss_lo
+    bne gliss_loop
+gliss_lower:
+    lda note
+    sta gliss_hi
+    bne gliss_loop
+gliss_emit:
+    sta note
+    lda tr_per_lo,x
+    sta saved_period_lo
+    lda tr_per_hi,x
+    sta saved_period_hi
+    jsr note_period
+    jsr write_freq
+    ldx track
+    lda saved_period_lo
+    sta tr_per_lo,x
+    lda saved_period_hi
+    sta tr_per_hi,x
+    rts
+; A=phase (0..63), Y=depth (0..15), mod_shape=low two shape bits.
+; Shape 0 preserves the reference-checked sine table exactly.
 ; 512 bytes: two halves of the positive 32-phase sine table.
 modulation:
     sta mod_phase
     and #31
     sta mod_index
+    lda mod_shape
+    bne mod_other
     tya
     and #7
     asl
@@ -1899,6 +1963,41 @@ mod_sign:
     adc #1
 mod_done:
     rts
+mod_other:
+    ; Classic ProTracker aliases shape 3 to square. Keep amplitude in
+    ; the existing NTP depth range; ramp rises then falls across sign.
+    cmp #1
+    beq mod_ramp
+    tya
+    jmp mod_sign
+mod_ramp:
+    lda mod_phase
+    and #32
+    beq :+
+    lda mod_index
+    eor #31
+    sta mod_index
+:
+    ; (phase * depth) / 32, rounded down, max 465. 16-bit accumulation.
+    lda #0
+    sta delta_hi
+    cpy #0
+    beq mod_sign
+:
+    clc
+    adc mod_index
+    bcc :+
+    inc delta_hi
+:
+    dey
+    bne :--
+    lsr delta_hi
+    ror
+    lsr
+    lsr
+    lsr
+    lsr
+    jmp mod_sign
 fx_vib_vol:
     jsr volume_delta
     jsr write_gain
@@ -1913,6 +2012,9 @@ vib_active:
     sta saved_period_lo
     lda tr_per_hi,x
     sta saved_period_hi
+    lda vib_wave,x
+    and #3
+    sta mod_shape
     lda vib_phase,x
     ldy vib_depth,x
     jsr modulation
@@ -1979,6 +2081,9 @@ vib_emit:
     sta tr_per_hi,x
     jmp fx_next
 fx_trem:
+    lda trem_wave,x
+    and #3
+    sta mod_shape
     lda trem_phase,x
     ldy trem_depth,x
     jsr modulation
@@ -2081,6 +2186,24 @@ long_skip_26:
     bne long_skip_27
     jmp er_down
 long_skip_27:
+    cmp #3
+    bne :+
+    lda ext_arg
+    sta gliss_enabled,x
+    rts
+:
+    cmp #4
+    bne :+
+    lda ext_arg
+    sta vib_wave,x
+    rts
+:
+    cmp #7
+    bne :+
+    lda ext_arg
+    sta trem_wave,x
+    rts
+:
     cmp #5
     bne long_skip_28
     jmp er_tune
@@ -2336,6 +2459,12 @@ trem_depth: .res 8,0
 trem_phase: .res 8,0
 mod_phase: .byte 0
 mod_index: .byte 0
+mod_shape: .byte 0
+vib_wave: .res 8,0
+trem_wave: .res 8,0
+gliss_enabled: .res 8,0
+gliss_lo: .byte 0
+gliss_hi: .byte 0
 saved_period_lo: .byte 0
 saved_period_hi: .byte 0
 arp_phase: .byte 0
@@ -3174,33 +3303,18 @@ long_skip_55:
     jmp invalid
 long_skip_56:
 validate_extended:
+    ; E0/E8 remain no-ops. E3/E4/E7 now handled. EF requires mutable
+    ; loop data, incompatible with the immutable shared SDRAM snapshot.
     lsr
     lsr
     lsr
     lsr
-    cmp #3
-    bcs long_skip_57
-    jmp cell_done
-long_skip_57:
-    cmp #5
-    bne long_skip_58
-    jmp cell_done
-long_skip_58:
-    cmp #6
-    bne long_skip_59
-    jmp cell_done
-long_skip_59:
-    cmp #8
-    bcs long_skip_60
-    jmp invalid
-long_skip_60:
     cmp #15
-    bcs long_skip_61
+    beq :+
     jmp cell_done
-long_skip_61:
-    bcc long_skip_62
+:
     jmp invalid
-long_skip_62:
+
 arpeggio_check:
     pha
     and #15
