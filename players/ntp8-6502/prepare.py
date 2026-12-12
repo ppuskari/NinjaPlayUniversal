@@ -57,6 +57,7 @@ def main():
     f=[0 if p<27 else (113500627+(1645*p)//2)//(1645*p) for p in range(1815)]
     assert all(x<256 for x in f[512:])
     out+=".align 256\n"+table("period_freq_lo",f)
+    out+="A6_PADDING_CODE\n"
     out+=".align 256\n"+table("period_freq_hi",[v>>8 for v in f[:512]])
     q=[0,3212,6393,9512,12540,15447,18205,20788,23170,25330,27246,28899,30274,31357,32138,32610,32768]
     m=[(q[min(j,32-j)]*d+16384)//32768 for d in range(16) for j in range(32)]
