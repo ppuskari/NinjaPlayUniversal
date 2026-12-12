@@ -2540,13 +2540,9 @@ capability_ok:
     beq :+
     lda song+5
     cmp #8
-    beq eight_cache_check
+    beq :+
     lda aux_active
     bne :+
-    jmp close_format
-eight_cache_check:
-    lda stream_required
-    beq :+
     jmp close_format
 :
     ; Host parser/score validation stays authoritative. The MCU checks
@@ -3032,10 +3028,8 @@ order_read:
     jsr phase_marker
     jmp validate_cached_score
 eight_cache_preflight:
-    lda stream_required
-    beq :+
-    jmp invalid
-:
+    ; A4: cached scores can share the immutable staged file with the
+    ; native stream lease. Read-only DIRECT_READ remains available.
     lda #13
     jsr phase_marker
     jmp validate_eight_cache
@@ -4125,6 +4119,7 @@ eight_cache_select:
     adc pattern_file_base+2
     sta mark_pos+2
     jsr direct_seek
+    bcs eight_cache_bad
     jsr eight_cache_read
     bcs eight_cache_bad
 eight_cache_hit:
