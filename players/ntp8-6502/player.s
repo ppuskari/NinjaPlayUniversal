@@ -1899,6 +1899,7 @@ gliss_loop:
     lsr
     sta note
     jsr calc_period
+    ldx track
     cmp tr_per_hi,x
     bcc gliss_lower
     bne gliss_upper
