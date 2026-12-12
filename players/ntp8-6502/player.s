@@ -1426,7 +1426,7 @@ allow_stale: .byte 0
 prompt: .byte 13,"NINJAPLAY A6R1",13,"DOC SAMPLES REPLACED ON PLAY",13,"A=AUX B=DEMAND M=COPY T=STALE",13,"L=MEDIA SLOT (DEFAULT 3)",13,"DOC/MB SLOT 1-7: ",0
 stale_allowed: .byte 0
 busy_msg: .byte "NO IDLE-LOOKING T1. CHECK MB IOSEL.",13,0
-stale_msg: .byte "STALE T1 OVERRIDE ENABLED. NO OTHER TIMER USER.",13,0
+stale_msg: .byte "STALE T1 OVERRIDE. NO OTHER TIMER USER.",13,0
 cleanup_msg: .byte "T1 CLEANUP TIMEOUT; IRQ DISABLED.",13,0
 alloc_msg: .byte "PRODOS IRQ ALLOCATION FAILED.",13,0
 timeout_msg: .byte "VIA IRQ TIMEOUT. CHECK SHARED/IOSEL.",13,0
@@ -5048,10 +5048,10 @@ aux_idle_pages:.word 0
 aux_backlog:.word 0
 aux_prefetch_enabled:.byte 0
 aux_warn: .byte 13,"IIE ONLY. BANK ZERO AT ENTRY; NO AUX RAMDISKS.",13,"BANKS 1-8 MAY BE OVERWRITTEN. Y TO ENABLE: ",0
-aux_ok_msg: .byte 13,"AUX SELECTED. NOW CHOOSE SLOT 1-7.",13,0
-aux_disk_msg: .byte 13,"AUX NOT ENABLED. DISK CACHE SELECTED.",13,0
+aux_ok_msg: .byte 13,"AUX ON. CHOOSE SLOT.",13,0
+aux_disk_msg: .byte 13,"AUX OFF. DISK CACHE.",13,0
 aux_failed_msg: .byte "AUX BANK PROBE FAILED; USE DISK MODE.",13,0
-aux_load_msg: .byte "PRELOADING AND VERIFYING AUX PATTERNS.",13,0
+aux_load_msg: .byte "VERIFYING AUX PATTERNS.",13,0
 aux_requested:.byte 0
 aux_active:.byte 0
 aux_banks:.byte 0
@@ -5700,7 +5700,7 @@ format_failure_report:
     jmp COUT
 stream_release_msg: .byte "STREAM RELEASE FAILED. RESET CARD.",13,0
 stream_ready_msg: .byte "SDRAM DOC STREAM READY.",13,0
-stream_stage_msg: .byte "STAGING FILE IN SHARED SDRAM. ESC ABORTS.",13,0
+stream_stage_msg: .byte "STAGING SDRAM. ESC ABORTS.",13,0
 
 ; Shared print routine saves hundreds of bytes versus per-call inline loops.
 print_z:
@@ -5743,7 +5743,7 @@ copy_retry_msg: .byte "COPY VERIFY FAILED. RESTAGING ONCE.",13,0
 copy_changed_msg: .byte "RETRY SOURCE CHANGED. STOPPED.",13,0
 juke_skip_msg: .byte "JUKEBOX: SKIPPING FAILED SONG.",13,0
 picker_required: .byte "CHECK MEDIA SLOT / MCU.",13,0
-picker_title: .byte "NINJAPLAY UNIVERSAL - SD NTP LIBRARY",13,"FOLDER: /",0
+picker_title: .byte "NINJAPLAY SD LIBRARY",13,"FOLDER: /",0
 picker_help: .byte 13,"U/D OR ARROWS  RETURN PLAY/OPEN  J JUKEBOX",13,"F/G PAGE  B PARENT  L RELOAD  Q QUIT",13,0
 picker_error: .byte 13,"DIRECTORY ERROR. L RELOAD OR B PARENT.",13,0
 picker_empty: .byte "(NO NTP FILES OR FOLDERS)",13,0
