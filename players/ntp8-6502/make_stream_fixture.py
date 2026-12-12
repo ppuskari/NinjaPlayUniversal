@@ -47,9 +47,50 @@ def eight_fixture(version=2, patterns=2):
     return header+patt+bytes([128,160,192,160,128,96,64,96])*32
 
 
+
+def eight_a2_fixture(patterns=2, streamed=True, bad_high=False):
+    """Eight tracks: 4 streamed + 4 resident, or cache-bound resident score.
+    Original musical arpeggio/chord data. Orders traverse patterns and revisit
+    pattern zero after cache eviction. No external music assets.
+    """
+    assert 1<=patterns<=254
+    orders=list(range(patterns))+([0] if patterns>8 else [])
+    lengths=[8192,1024,256] if streamed else [256]
+    header=b'nfc!'+bytes((2,8,len(lengths),patterns,len(orders),0))
+    header+=b''.join(bytes((t&1,0x20+2*t,0x80+2*t)) for t in range(8))
+    def inst(kind,n,pos,loop,page,rts):
+        return bytes((kind,))+n.to_bytes(3,'little')+pos.to_bytes(3,'little')+loop.to_bytes(3,'little')+bytes((32,0,page,rts,0))
+    if streamed:
+        header+=inst(8,lengths[0],0,0,0,9)+inst(9,lengths[1],23,257,0,9)
+    header+=inst(5,256,0,0,4,0)
+    header+=bytes(orders)
+    patt=bytearray(patterns*2048)
+    def cell(p,r,t,n=0,i=0,e=0,x=0):
+        off=p*2048+r*32+t*4;patt[off:off+4]=bytes((n,i,e,x))
+    notes=(25,32,37,41,44,49,53,56)
+    for pattern in range(patterns):
+        for t in range(8):
+            instrument=(1+t%2) if streamed and t<4 else len(lengths)
+            if bad_high and t==7:instrument=1
+            cell(pattern,0,t,notes[t]+(pattern%3)*2,instrument)
+        if patterns<=8:
+            # Bring individual notes in first, then all together.
+            for t in range(8):
+                instrument=(1+t%2) if streamed and t<4 else len(lengths)
+                cell(pattern,2+t*2,t,notes[t],instrument)
+            cell(pattern,19,7,0,0,15,0 if pattern==patterns-1 else 6)
+            if pattern<patterns-1:cell(pattern,20,7,0,0,13,0)
+        else:
+            # Short patterns, deliberately force cache misses.
+            cell(pattern,2,7,0,0,13,0)
+    waves=b''.join(bytes(round(128+80*math.sin(2*math.pi*j/(64 if k<len(lengths)-1 else 256))) for j in range(n)) for k,n in enumerate(lengths))
+    return header+patt+waves
+
 if __name__=='__main__':
     out=Path(sys.argv[1]);out.mkdir(exist_ok=True,parents=True)
     (out/'STREAM.NTP').write_bytes(fixture())
     (out/'STREAM.SMALL.NTP').write_bytes(fixture(False))
     (out/'STREAM.MIX.NTP').write_bytes(fixture(False,True))
     (out/'STREAM.EIGHT.RESIDENT.NTP').write_bytes(eight_fixture())
+    (out/'STREAM.EIGHT.HYBRID.NTP').write_bytes(eight_a2_fixture())
+    (out/'STREAM.EIGHT.CACHE.NTP').write_bytes(eight_a2_fixture(12,False))
