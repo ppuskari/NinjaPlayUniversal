@@ -8,10 +8,10 @@ KBD = $C000
 KBDSTRB = $C010
 MLI = $BF00
 GLU = $C080
-song = $6c00 ; A2 code growth; score ends below $AF00
-STAGE = $AF00
+song = $6e00 ; A5: 512-byte header, eight 2KiB cache slots below $B000
+STAGE = $B000 ; temporary loader buffer, checked free before load; not used during playback
 PATSTAGE = $AC00
-PATCACHE = $6e00
+PATCACHE = $7000
 IOBUF = $B000
 .macro PRINT msg
     lda #<msg
@@ -793,8 +793,11 @@ wait_row:
     lda speed
     sta ticks_left
     lda aux_active
-    beq wait_tick
+    beq :+
     jsr aux_plan_flow
+    jmp wait_tick
+:
+    jsr pf_plan
 wait_tick:
     lda stream_fault
     beq :+
@@ -1208,6 +1211,9 @@ via_ack:
     lda pending
     cmp #$ff
     bne :+
+    lda tick_saturated
+    cmp #$ff
+    beq irq_done
     inc tick_saturated
     jmp irq_done
 :
@@ -1225,6 +1231,8 @@ not_ours:
 ; Foreground owns all GLU transactions. Bounded wait fails if IRQ isn't routed.
 ; DEC pending is an atomic instruction; handler only increments it.
 wait_one_tick:
+    lda #1
+    sta pf_budget
     ldx #0
     ldy #0
 tick_poll:
@@ -1248,11 +1256,21 @@ tick_test:
     lda pending
     bne tick_ready
     lda aux_active
-    beq :+
+    beq tick_pf
     jsr aux_idle_prefetch
+    jmp tick_after_pf
+tick_pf:
+    lda pf_budget
+    beq tick_after_pf
+    lda pf_target
+    cmp #$ff
+    beq tick_after_pf
+    dec pf_budget
+    jsr pf_idle
+    bcs tick_abort
+tick_after_pf:
     lda pending
     bne tick_ready
-:
     dey
     bne tick_poll
     dex
@@ -1374,7 +1392,201 @@ last_stats_valid: .byte 0
 last_tick_peak: .byte 0
 last_tick_late: .word 0
 last_tick_sat: .byte 0
-last_cache_misses: .word 0
+last_; A5: eight associative slots, prefer natural modulo slot unless it is
+; the current pattern. No IRQ-side I/O. Partial fills are never published.
+eight_find:
+    ldx #7
+:
+    lda cache_tag,x
+    cmp cache_pattern
+    beq eight_find_done
+    dex
+    bpl :-
+    lda #1
+eight_find_done:
+    rts
+eight_victim:
+    lda cache_pattern
+    and #7
+    tax
+    cpx eight_current
+    bne :+
+    inx
+    txa
+    and #7
+    tax
+:
+    rts
+eight_seek:
+    lda pattern_file_base
+    sta file_pos
+    lda #0
+    sta cache_shift_hi
+    lda cache_pattern
+    jsr pattern_pages24
+    clc
+    adc pattern_file_base+1
+    sta file_pos+1
+    lda cache_shift_hi
+    adc pattern_file_base+2
+    sta file_pos+2
+    rts
+pf_plan:
+    lda cache_mode
+    beq pf_plan_done
+    lda song+5
+    cmp #8
+    bne pf_plan_done
+    ldx order_index
+    inx
+    lda flow_kind
+    cmp #1
+    bne :+
+    ldx flow_dest
+:
+    cpx song+8
+    bcs pf_cancel
+    lda select_order_read+1
+    sta pf_order_read+1
+pf_order_read:
+    lda song,x
+    cmp pf_target
+    beq pf_plan_done
+    sta cache_pattern
+    jsr eight_find
+    beq pf_cancel
+    lda cache_pattern
+    sta pf_target
+    jsr eight_victim
+    stx pf_slot
+    lda #$ff
+    sta cache_tag,x
+    lda #0
+    sta pf_chunk
+pf_plan_done:
+    rts
+pf_cancel:
+    lda #$ff
+    sta pf_target
+    rts
+pf_idle:
+    ; One slice at most per wait_one_tick, never start with pending work.
+    ; The live score pointer and global panning policy must survive checks.
+    txa
+    pha
+    tya
+    pha
+    lda read_cell+1
+    pha
+    lda read_cell+2
+    pha
+    lda effect
+    pha
+    lda pan_raw
+    pha
+    jsr pf_slice
+    bcc :+
+    lda #1
+    sta stream_fault
+:
+    pla
+    sta pan_raw
+    pla
+    sta effect
+    pla
+    sta read_cell+2
+    pla
+    sta read_cell+1
+    pla
+    tay
+    pla
+    tax
+    lda stream_fault
+    beq :+
+    sec
+    rts
+:
+    clc
+    rts
+pf_slice:
+    lda pf_target
+    sta cache_pattern
+    ldx pf_slot
+    jsr eight_cache_addr
+    lda pf_chunk
+    and #15
+    lsr
+    pha
+    lda #0
+    ror
+    sta read_addr
+    pla
+    clc
+    adc cache_dest_hi
+    sta read_addr+1
+    lda pf_chunk
+    cmp #16
+    bcs pf_validate
+    lda read_addr+1
+    sec
+    sbc cache_dest_hi
+    sta pf_page
+    jsr eight_seek
+    clc
+    lda file_pos
+    adc read_addr
+    sta file_pos
+    lda file_pos+1
+    adc pf_page
+    sta file_pos+1
+    bcc :+
+    inc file_pos+2
+:
+    lda #128
+    sta request
+    lda #0
+    sta request+1
+    jsr read_exact
+    bcs pf_slice_bad
+    jmp pf_progress
+pf_validate:
+    lda #0
+    sta check_track
+    lda read_addr
+    sta read_cell+1
+    clc
+    adc #128
+    sta pattern_end_lo
+    lda read_addr+1
+    sta read_cell+2
+    adc #0
+    sta pattern_end_hi
+    jsr cell_check
+    bcs pf_slice_bad
+pf_progress:
+    inc pf_chunk
+    lda pf_chunk
+    cmp #32
+    bne :+
+    ldx pf_slot
+    lda pf_target
+    sta cache_tag,x
+    lda #$ff
+    sta pf_target
+:
+    clc
+    rts
+pf_slice_bad:
+    sec
+    rts
+eight_current: .byte $ff
+eight_work_slot: .byte 0
+pf_target: .byte $ff
+pf_slot: .byte 0
+pf_chunk: .byte 0
+pf_budget: .byte 0
+pf_page: .byte 0
+cache_misses: .word 0
 playback_started: .byte 0
 timeout: .byte 0
 cleanup_timeout: .byte 0
@@ -2471,7 +2683,7 @@ enable_cache:
     sta score_hi
 header_size_ready:
     lda score_hi
-    cmp #$43
+    cmp #$42
     bcc :+
     jmp score_invalid
 :
@@ -4064,8 +4276,8 @@ cache_hit:
     sta read_cell+2
     clc
     rts
-; A2: 8 x 2KiB cache at $6E00..$ADFF. Never use PATSTAGE for
-; eight-track scores. Refill only on pattern boundaries; no aux required.
+; A5: 8 x 2KiB cache at $7000..$AFFF. Never use PATSTAGE for
+; eight-track scores. No aux required.
 pattern_pages24:
     asl
     rol cache_shift_hi
@@ -4088,6 +4300,9 @@ validate_eight_cache:
     dex
     bpl :-
 eight_preflight_loop:
+    lda cache_pattern
+    and #7
+    tax
     jsr eight_cache_read
     bcs eight_cache_bad
     inc cache_pattern
@@ -4097,9 +4312,7 @@ eight_preflight_loop:
     clc
     rts
 eight_cache_addr:
-    lda cache_pattern
-    and #7
-    tax
+    txa
     asl
     asl
     asl
@@ -4108,6 +4321,7 @@ eight_cache_addr:
     sta cache_dest_hi
     rts
 eight_cache_read:
+    stx eight_work_slot
     jsr eight_cache_addr
     lda #$ff
     sta cache_tag,x
@@ -4131,7 +4345,7 @@ eight_cache_read:
     sta pattern_end_hi
     jsr cell_check
     bcs eight_cache_bad
-    jsr eight_cache_addr
+    ldx eight_work_slot
     lda cache_pattern
     sta cache_tag,x
     clc
@@ -4140,31 +4354,28 @@ eight_cache_bad:
     sec
     rts
 eight_cache_select:
-    jsr eight_cache_addr
-    lda cache_tag,x
-    cmp cache_pattern
+    ; A tag is visible only after the complete pattern passes validation.
+    ; On a miss discard any partial speculative fill and use checked demand.
+    jsr eight_find
     beq eight_cache_hit
     inc cache_misses
     bne :+
     inc cache_misses+1
 :
-    lda pattern_file_base
-    sta mark_pos
-    lda #0
-    sta cache_shift_hi
-    lda cache_pattern
-    jsr pattern_pages24
-    clc
-    adc pattern_file_base+1
-    sta mark_pos+1
-    lda cache_shift_hi
-    adc pattern_file_base+2
-    sta mark_pos+2
-    jsr direct_seek
-    bcs eight_cache_bad
+    lda #$ff
+    sta pf_target
+    jsr eight_victim
+    txa
+    pha
+    jsr eight_seek
+    pla
+    tax
     jsr eight_cache_read
     bcs eight_cache_bad
+    ldx eight_work_slot
 eight_cache_hit:
+    stx eight_current
+    jsr eight_cache_addr
     lda row_count
     asl
     asl
@@ -5363,6 +5574,9 @@ picker_pathlong: .byte "PATH TOO LONG.",13,0
 chosen_msg: .byte 13,"LOADING /",0
 
 reset_song:
+    lda #$ff
+    sta pf_target
+    sta eight_current
     lda #1
     sta diag_stage
     lda #0
