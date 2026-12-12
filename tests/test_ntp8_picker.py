@@ -3,7 +3,7 @@ import pathlib,sys,zlib
 import test_ntp8_file as base
 from test_ntp8_direct import DirectMemory,DirectAuxMemory
 class PickerMixin:
-    def __init__(self,program,song,stop_first=False,copy_fail=False,copy_fail_first=False,open_fail_first=False,bad_first=False,abort_busy=0,copy_fail_ack=False,retry_changed=False,**kw):
+    def __init__(self,program,song,stop_first=False,copy_fail=False,copy_fail_first=False,open_fail_first=False,bad_first=False,abort_busy=0,copy_fail_ack=False,retry_changed=False,bad_second=False,**kw):
         super().__init__(program,song,**kw)
         self.ram[0xc300]=0x60
         self.ram[0xbf98]=0xb3
@@ -18,6 +18,7 @@ class PickerMixin:
         self.copy_fail_ack=copy_fail_ack;self.retry_changed=retry_changed
         self.files={"ELYSIUM.NTP":song,"LIVININS.NTP":song,"NTP/ALPHA#D50008":song}
         if bad_first:self.files["ELYSIUM.NTP"]=b"BAD!"+song[4:]
+        if bad_second:self.files["LIVININS.NTP"]=b"BAD!"+song[4:]
     def __getitem__(self,a):
         if a==0xc0bb and self.copy_fail_ack and self.commands and self.commands[-1]==0x48 and self.rc==0xf2:
             return (self.seq-1)&255
@@ -127,6 +128,24 @@ assert m.acks>0 and len(m.descriptors)>=6
 assert m.via[0]["deadline"] is None and not m.via[0]["ifr"]&64
 assert m.via[0]["latch"]==0x1234 and m.via[0]["ier"]==0x20 and m.via[0]["acr"]==5
 assert not m.playback_reads
+# Render the modeled ROM output, treating COUT form feed as screen clear.
+def screens(m):
+    out=[""]
+    for pc,a in m.rom_output:
+        if pc==0xfdda:out[-1]+=f"{a:02X}"
+        elif a==0x8c:out.append("")
+        else:out[-1]+=chr(a&127)
+    return out
+import re
+def stats(screen):
+    return re.findall(r"LAST TICK PEAK/LATE/SAT/MISS: ([0-9A-F]{2} [0-9A-F]{4} [0-9A-F]{2} [0-9A-F]{4})",screen)
+persist=run(["4","D",0x8d,"D",0x8d,"U","Q"],bad_second=True)
+assert persist.loads==["ELYSIUM.NTP","LIVININS.NTP"],persist.loads
+visible=screens(persist)
+seen=[v for screen in visible for v in stats(screen)]
+assert len(seen)>=3 and len(set(seen))==1 and stats(visible[-1])==[seen[0]],visible
+assert "LAST ERROR STAGE/RC:" in visible[-1],visible[-1]
+print("PASS M7 A4R2: last tick summary survives screen clear, navigation and next-song format failure")
 assert m.phases==[10,11,12,1,2,3]*2,m.phases
 assert m.wave_checks and len(m.wave_checks)%2==0
 assert m.wave_checks[:len(m.wave_checks)//2]==m.wave_checks[len(m.wave_checks)//2:]
