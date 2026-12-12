@@ -282,7 +282,11 @@ if song[6]==3:
         assert long.handler is None
     fault=base.run(p,long_song,direct=True,wide_stream=True,allow_live_read=True,live_read_fail=True,keys=(0xcd,0xb4,0xc4,0x8d,0xd1))
     assert fault.live_source_reads and not fault.owned and not fault.bound and not fault.enabled and fault.handler is None
-    assert fault.commands[-2:]==[0x3b,0x34],fault.commands
+    # After abort the browser legitimately reopens its catalog. Verify
+    # ordered unbind/abort immediately after the failing read diagnostics.
+    i=fault.commands.index(0x3b)
+    assert fault.commands[i:i+2]==[0x3b,0x34] and fault.commands[i-3:i]==[0x3f,0x4a,0x4b],fault.commands
+    assert fault.host_diag and fault.host_hw
     # Old FPGA still refuses upper streamed tracks, even in cached score.
     old=base.run(p,long_song,direct=True,keys=(0xb4,0xc4,0x8d,0xd1))
     assert not old.writes and not old.vwrites and not old.owned
