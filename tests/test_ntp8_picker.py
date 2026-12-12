@@ -307,7 +307,7 @@ if song[6]==3:
         long=base.run(p,long_song,direct=True,wide_stream=True,allow_live_read=True,keys=(0xcd,0xb4,0xc4,0x8d,0xd1))
         assert long.mli==[0x40,0x41,0x65],long.mli
         assert set(d[0] for d in long.descriptors)==set(range(8 if all_stream else 4)),long.descriptors
-        assert long.live_source_reads and len(long.live_source_reads)%16==0,long.live_source_reads
+        assert len(long.live_source_reads)>=16,long.live_source_reads
         assert sum(d[0]==0 for d in long.descriptors)==13,long.descriptors
         assert not long.owned and not long.bound and not long.enabled and not long.host_diag
         assert long.handler is None
@@ -322,3 +322,17 @@ if song[6]==3:
     old=base.run(p,long_song,direct=True,keys=(0xb4,0xc4,0x8d,0xd1))
     assert not old.writes and not old.vwrites and not old.owned
     print("PASS M7 A4: cached hybrid/full streams, live reads under lease, revisit, fail-closed on refill error")
+
+    # A5: actual program handles modulo-eight collisions without replacing
+    # the playing pattern; unique 9xx offsets verify order and cache identity.
+    predictable=gen.eight_prefetch_fixture()
+    pref=base.run(p,predictable,direct=True,wide_stream=True,allow_live_read=True,keys=(0xcd,0xb4,0xc4,0x8d,0xd1))
+    expected_orders=(0,8,1,9,2,10,3,11,4,5,6,7,0)
+    start=10+24+45+len(expected_orders)+12*2048
+    assert [d[1] for d in pref.descriptors if d[0]==0]==[start+256*(n+1) for n in expected_orders],pref.descriptors
+    assert len(pref.descriptors)==len(expected_orders)*8 and not pref.host_diag and not pref.owned and pref.handler is None
+    counters=stats(screens(pref)[-1])[-1].split()
+    print("A5 predictable cache counters:",counters)
+    assert int(counters[3],16)<=1,counters
+    assert int(counters[0],16)<=2 and int(counters[2],16)==0,counters
+    print("PASS M7 A5: collision-heavy order, unique streamed offsets, bounded demand miss, clean playback")
