@@ -396,3 +396,51 @@ if song[6]==3:
         invalid=base.run(p,bytes(bad),direct=True,wide_stream=True,keys=(0xcd,0xb4,0xc4,0x8d,0xd1))
         assert not invalid.writes and not invalid.vwrites and not invalid.owned
     print("PASS M7 A6: E3 tuned glissando preserves slide accumulator; E4/E7 square/ramp, phase memory, sine and EF refusal")
+
+    # A6R1: the same actual binary must reach the mailbox at any configured
+    # non-DOC slot. No reads/writes to unselected expansion device ranges.
+    class RelocatedPicker(PickerMemory):
+        def __init__(self,program,song,media_slot=2,bad_marker=False,**kw):
+            super().__init__(program,song,**kw)
+            self.media_base=0xc080+16*media_slot
+            self.media_accesses=[]
+            self.foreign_reads=[]
+            self.foreign_writes=[]
+            self.bad_marker=bad_marker
+        def __getitem__(self,a):
+            if self.media_base<=a<self.media_base+16:
+                self.media_accesses.append(("r",a))
+                if a==self.media_base+15 and self.bad_marker:return 0
+                return super().__getitem__(0xc0b0+a-self.media_base)
+            if 0xc090<=a<=0xc0ff and not 0xc0c0<=a<=0xc0cf:
+                self.foreign_reads.append(a)
+                return 0
+            return super().__getitem__(a)
+        def __setitem__(self,a,v):
+            if self.media_base<=a<self.media_base+16:
+                self.media_accesses.append(("w",a))
+                return super().__setitem__(0xc0b0+a-self.media_base,v)
+            if 0xc090<=a<=0xc0ff and not 0xc0c0<=a<=0xc0cf:
+                self.foreign_writes.append((a,v))
+                raise AssertionError(("foreign slot write",hex(a),v))
+            return super().__setitem__(a,v)
+    base.Memory=RelocatedPicker
+    # Exercise every media slot except slot 4 (occupied by the selected DOC).
+    for slot in (1,2,3,5,6,7):
+        alt=run(["L",str(slot),"M","4","D",0x8d,"Q"],media_slot=slot,wide_stream=True)
+        assert alt.loads==["ELYSIUM.NTP"] and alt.descriptors and alt.acks
+        assert alt.copy_checks==copied.copy_checks and alt.descriptors==copied.descriptors
+        assert alt.events==copied.events,(slot,len(alt.events),len(copied.events))
+        assert not alt.owned and not alt.bound and alt.handler is None
+        assert alt.media_accesses and not alt.foreign_reads and not alt.foreign_writes
+    # Selection is repeatable before play, no operand keeps the old nibble.
+    repatched=run(["L","7","L","2","M","4","D",0x8d,"Q"],media_slot=2,wide_stream=True)
+    assert repatched.descriptors==copied.descriptors and not repatched.foreign_reads
+    # Missing/wrong marker, same slot, or Escape before any selection:
+    # never issue any mailbox commands or destructively touch DOC.
+    for keys,kw in ((["L","2","4"],{"bad_marker":True}),(["L","4","4"],{}),([0x9b],{})):
+        denied=run(keys,media_slot=2,**kw)
+        assert not denied.commands and not denied.writes and not denied.vwrites
+        assert not any(op=="w" for op,_ in denied.media_accesses)
+    base.Memory=PickerMemory
+    print("PASS M7 A6R1: six relocated mailbox slots, repatching, strict no-write refusal, exact audio/lease regression")
