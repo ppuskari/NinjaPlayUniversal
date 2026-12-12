@@ -1878,59 +1878,6 @@ fx_porta_vol:
 long_skip_20:
     jsr porta_freq
     jmp fx_next
-; A6: quantize emitted period to the tuned semitone table without
-; changing the continuous slide accumulator. Bounded binary search.
-porta_freq:
-    ldx track
-    lda gliss_enabled,x
-    bne gliss_search
-    jmp write_freq
-gliss_search:
-    lda #1
-    sta gliss_lo
-    lda #72
-    sta gliss_hi
-gliss_loop:
-    lda gliss_lo
-    cmp gliss_hi
-    beq gliss_emit
-    clc
-    adc gliss_hi
-    lsr
-    sta note
-    jsr calc_period
-    ldx track
-    cmp tr_per_hi,x
-    bcc gliss_lower
-    bne gliss_upper
-    lda calc_lo
-    cmp tr_per_lo,x
-    bcc gliss_lower
-    beq gliss_lower
-gliss_upper:
-    lda note
-    clc
-    adc #1
-    sta gliss_lo
-    bne gliss_loop
-gliss_lower:
-    lda note
-    sta gliss_hi
-    bne gliss_loop
-gliss_emit:
-    sta note
-    lda tr_per_lo,x
-    sta saved_period_lo
-    lda tr_per_hi,x
-    sta saved_period_hi
-    jsr note_period
-    jsr write_freq
-    ldx track
-    lda saved_period_lo
-    sta tr_per_lo,x
-    lda saved_period_hi
-    sta tr_per_hi,x
-    rts
 ; A=phase (0..63), Y=depth (0..15), mod_shape=low two shape bits.
 ; Shape 0 preserves the reference-checked sine table exactly.
 ; 512 bytes: two halves of the positive 32-phase sine table.
@@ -1939,7 +1886,9 @@ modulation:
     and #31
     sta mod_index
     lda mod_shape
-    bne mod_other
+    beq :+
+    jmp mod_other
+:
     tya
     and #7
     asl
@@ -1964,41 +1913,6 @@ mod_sign:
     adc #1
 mod_done:
     rts
-mod_other:
-    ; Classic ProTracker aliases shape 3 to square. Keep amplitude in
-    ; the existing NTP depth range; ramp rises then falls across sign.
-    cmp #1
-    beq mod_ramp
-    tya
-    jmp mod_sign
-mod_ramp:
-    lda mod_phase
-    and #32
-    beq :+
-    lda mod_index
-    eor #31
-    sta mod_index
-:
-    ; (phase * depth) / 32, rounded down, max 465. 16-bit accumulation.
-    lda #0
-    sta delta_hi
-    cpy #0
-    beq mod_sign
-:
-    clc
-    adc mod_index
-    bcc :+
-    inc delta_hi
-:
-    dey
-    bne :--
-    lsr delta_hi
-    ror
-    lsr
-    lsr
-    lsr
-    lsr
-    jmp mod_sign
 fx_vib_vol:
     jsr volume_delta
     jsr write_gain
@@ -2460,12 +2374,6 @@ trem_depth: .res 8,0
 trem_phase: .res 8,0
 mod_phase: .byte 0
 mod_index: .byte 0
-mod_shape: .byte 0
-vib_wave: .res 8,0
-trem_wave: .res 8,0
-gliss_enabled: .res 8,0
-gliss_lo: .byte 0
-gliss_hi: .byte 0
 saved_period_lo: .byte 0
 saved_period_hi: .byte 0
 arp_phase: .byte 0
@@ -6234,3 +6142,102 @@ print_path_loop:
 browser_cr:
     lda #$8d
     jmp COUT
+
+; A6 additions after aligned frequency LUTs to minimize padding growth.
+; A6: quantize emitted period to the tuned semitone table without
+; changing the continuous slide accumulator. Bounded binary search.
+porta_freq:
+    ldx track
+    lda gliss_enabled,x
+    bne gliss_search
+    jmp write_freq
+gliss_search:
+    lda #1
+    sta gliss_lo
+    lda #72
+    sta gliss_hi
+gliss_loop:
+    lda gliss_lo
+    cmp gliss_hi
+    beq gliss_emit
+    clc
+    adc gliss_hi
+    lsr
+    sta note
+    jsr calc_period
+    ldx track
+    cmp tr_per_hi,x
+    bcc gliss_lower
+    bne gliss_upper
+    lda calc_lo
+    cmp tr_per_lo,x
+    bcc gliss_lower
+    beq gliss_lower
+gliss_upper:
+    lda note
+    clc
+    adc #1
+    sta gliss_lo
+    bne gliss_loop
+gliss_lower:
+    lda note
+    sta gliss_hi
+    bne gliss_loop
+gliss_emit:
+    sta note
+    lda tr_per_lo,x
+    sta saved_period_lo
+    lda tr_per_hi,x
+    sta saved_period_hi
+    jsr note_period
+    jsr write_freq
+    ldx track
+    lda saved_period_lo
+    sta tr_per_lo,x
+    lda saved_period_hi
+    sta tr_per_hi,x
+    rts
+
+mod_other:
+    ; Classic ProTracker aliases shape 3 to square. Keep amplitude in
+    ; the existing NTP depth range; ramp rises then falls across sign.
+    cmp #1
+    beq mod_ramp
+    tya
+    jmp mod_sign
+mod_ramp:
+    lda mod_phase
+    and #32
+    beq :+
+    lda mod_index
+    eor #31
+    sta mod_index
+:
+    ; (phase * depth) / 32, rounded down, max 465. 16-bit accumulation.
+    lda #0
+    sta delta_hi
+    cpy #0
+    bne :+
+    jmp mod_sign
+:
+    clc
+    adc mod_index
+    bcc :+
+    inc delta_hi
+:
+    dey
+    bne :--
+    lsr delta_hi
+    ror
+    lsr
+    lsr
+    lsr
+    lsr
+    jmp mod_sign
+
+mod_shape: .byte 0
+vib_wave: .res 8,0
+trem_wave: .res 8,0
+gliss_enabled: .res 8,0
+gliss_lo: .byte 0
+gliss_hi: .byte 0
