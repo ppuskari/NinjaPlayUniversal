@@ -444,3 +444,41 @@ if song[6]==3:
         assert not any(op=="w" for op,_ in denied.media_accesses)
     base.Memory=PickerMemory
     print("PASS M7 A6R1: six relocated mailbox slots, repatching, strict no-write refusal, exact audio/lease regression")
+
+    # A6R2: relocated slot 2, no AUX, sixteen 1KiB cache slots.
+    # Distinct descriptors and resident pitch traces cover every order,
+    # including modulo-16 collisions, slot 15 and revisits after eviction.
+    orders=(0,16,1,17,15,19,2,18,3,4,5,6,7,8,9,10,11,12,13,14,0,15)
+    four=gen.four_prefetch_fixture()
+    base.Memory=RelocatedPicker
+    def four_run(data,**kw):
+        return base.run(p,data,direct=True,media_slot=2,allow_live_read=True,
+                        keys=(0xcc,0xb2,0xcd,0xb4,0xc4,0x8d,0xd1),**kw)
+    good=four_run(four,live_read_delay=3072)
+    sample_base=10+12+30+len(orders)+20*1024
+    assert [d[1] for d in good.descriptors if d[0]==0]==[sample_base+256*(n+1) for n in orders],good.descriptors
+    assert good.idle_reads and good.handler is None and not good.owned and not good.bound and not good.enabled
+    assert not good.host_diag and not good.foreign_reads and not good.foreign_writes
+    assert good.mli==[0x40,0x41,0x65],good.mli
+    counters=stats(screens(good)[-1])[-1].split()
+    print("A6R2 four-track cache counters:",counters)
+    assert int(counters[3],16)<=1 and int(counters[0],16)<=2 and int(counters[2],16)==0,counters
+    resident4=four_run(gen.four_prefetch_fixture(False))
+    periods=[428,404,381,360,339,320,302,285,269,254,240,226,214,202,190,180,170,160,151,143]
+    assert freq_trace(resident4,0)==[freq(periods[n]) for n in orders],freq_trace(resident4,0)
+    assert resident4.mli==[0x40,0x41,0x65] and not resident4.host_diag and not resident4.owned and resident4.handler is None
+    failed4=four_run(four,idle_read_fail=True)
+    assert failed4.idle_reads and failed4.host_diag and len(failed4.descriptors)==1
+    assert not failed4.owned and not failed4.bound and not failed4.enabled and failed4.handler is None
+    # Explicit late Bxx redirect invalidates speculative target.
+    jump4=bytearray(four)
+    order_base=10+12+30
+    patbase=order_base+len(orders)
+    jump4[patbase+3*16+12:patbase+3*16+16]=bytes((0,0,11,3))
+    jump4[order_base+20]=8 # avoid repeating Bxx on revisit of p0
+    jumped4=four_run(bytes(jump4))
+    expected=(0,)+orders[3:20]+(8,15)
+    assert [d[1] for d in jumped4.descriptors if d[0]==0]==[sample_base+256*(n+1) for n in expected],jumped4.descriptors
+    assert not jumped4.host_diag and not jumped4.owned and jumped4.handler is None
+    base.Memory=PickerMemory
+    print("PASS M7 A6R2: four-track 20-pattern resident/streamed cache, slot 15, redirected prefetch, idle-fault cleanup, slot 2 relocation, no AUX")
