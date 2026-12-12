@@ -3,7 +3,7 @@ import pathlib,sys,zlib
 import test_ntp8_file as base
 from test_ntp8_direct import DirectMemory,DirectAuxMemory
 class PickerMixin:
-    def __init__(self,program,song,stop_first=False,copy_fail=False,copy_fail_first=False,open_fail_first=False,bad_first=False,abort_busy=0,**kw):
+    def __init__(self,program,song,stop_first=False,copy_fail=False,copy_fail_first=False,open_fail_first=False,bad_first=False,abort_busy=0,copy_fail_ack=False,retry_changed=False,**kw):
         super().__init__(program,song,**kw)
         self.ram[0xc300]=0x60
         self.ram[0xbf98]=0xb3
@@ -15,9 +15,12 @@ class PickerMixin:
         self.stop_first=stop_first
         self.copy_fail_first=copy_fail_first;self.open_fail_first=open_fail_first
         self.abort_busy=abort_busy;self.abort_retries=0
+        self.copy_fail_ack=copy_fail_ack;self.retry_changed=retry_changed
         self.files={"ELYSIUM.NTP":song,"LIVININS.NTP":song,"NTP/ALPHA#D50008":song}
         if bad_first:self.files["ELYSIUM.NTP"]=b"BAD!"+song[4:]
     def __getitem__(self,a):
+        if a==0xc0bb and self.copy_fail_ack and self.commands and self.commands[-1]==0x48 and self.rc==0xf2:
+            return (self.seq-1)&255
         if a==0xc000 and self.handler is not None:
             return 0x9b if self.stop_first and len(self.loads)==1 and self.acks>=2 else 0
         if a==0xc010 and self.handler is not None:
@@ -100,6 +103,8 @@ class PickerMixin:
                 assert int.from_bytes(self.args,'little')==1
                 name=self.path_bytes.rstrip(b'\0').decode();self.loads.append(name)
                 self.song=self.files[name];self.path_armed=False
+                if self.retry_changed and len(self.loads)==2:
+                    self.song=self.song[:-1]+bytes([self.song[-1]^1])
                 if self.open_fail_first and len(self.loads)==1:
                     self.rc=0xe7;return
                 self.owned=True;self.opened=True;self.scanned=False
@@ -183,15 +188,22 @@ if song[6]==3:
     assert copied.phases==[10,11,12,1,2,3]
     failed=run(["M","4","D",0x8d,"Q"],copy_fail=True)
     assert not failed.owned and not failed.bound and not failed.enabled and not failed.acks
+    assert failed.loads==["ELYSIUM.NTP"]*2 and len(failed.host_diag)==2,failed.loads
     assert failed.copy_checks and not failed.descriptors
     assert failed.host_diag and failed.host_diag[0][0]==7 and failed.host_diag[0][2:]==(0x48,0xf2),failed.host_diag
     assert failed.host_hw and len(failed.host_hw[0])==4,failed.host_hw
     assert not copied.host_diag,copied.host_diag
     recovered=run(["M","4","D","J","Q"],copy_fail_first=True,abort_busy=3)
-    assert recovered.loads==["ELYSIUM.NTP","LIVININS.NTP"],recovered.loads
+    assert recovered.loads==["ELYSIUM.NTP","ELYSIUM.NTP","LIVININS.NTP"],recovered.loads
     assert not recovered.owned and not recovered.bound and recovered.handler is None
     assert recovered.host_diag[0][0]==7 and recovered.host_diag[0][2:]==(0x48,0xf2)
     assert recovered.abort_retries==3 and recovered.acks>0
+    ambiguous=run(["M","4","D",0x8d,"Q"],copy_fail=True,copy_fail_ack=True)
+    assert ambiguous.loads==["ELYSIUM.NTP"] and not ambiguous.owned and not ambiguous.bound and not ambiguous.acks
+    changed=run(["M","4","D",0x8d,"Q"],copy_fail_first=True,retry_changed=True)
+    assert changed.loads==["ELYSIUM.NTP"]*2 and len(changed.copy_checks)==1 and not changed.owned and not changed.bound and not changed.acks
+    assert changed.mli==[0x40,0x41,0x65],changed.mli
+    print("PASS M7 A4R1: exactly one full restage, persistent failure stop, ambiguous ACK no retry, changed source refusal, clean jukebox continuation")
     print("PASS A4 opt-in MCU resident copy and abort before timer on failed verification")
 print("PASS M6D A3 MCU predicates, exact 24-bit loop extent and malformed sample refusal before DOC write")
 print("PASS M6D A2 picker: immediate play, two consecutive leases/timer restores, folder navigation, sequential jukebox, ESC cancels, refused bind/short read/busy timer, explicit stale override")
