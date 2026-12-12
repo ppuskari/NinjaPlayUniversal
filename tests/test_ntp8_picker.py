@@ -250,7 +250,7 @@ if song[6]==3:
     starts=[r-0xa0 for r,v in cached.events if 0xa0<=r<0xc0 and not v&1]
     assert starts.count(14)==13,starts
     assert not cached.owned and not cached.bound and not cached.host_diag
-    for invalid in (gen.eight_a2_fixture(bad_high=True),gen.eight_a2_fixture(9,True)):
+    for invalid in (gen.eight_a2_fixture(bad_high=True),):
         rejected=base.run(p,invalid,direct=True,keys=(0xb4,0xc4,0x8d,0xd1))
         assert not rejected.writes and not rejected.vwrites and not rejected.owned
     print("PASS M7 A2: eight-track hybrid, 12-pattern cache + revisit, no high descriptor alias, safe reject")
@@ -268,3 +268,22 @@ if song[6]==3:
     assert {0,1,2,3,7}=={d[0] for d in mixed.descriptors},mixed.descriptors
     assert not mixed.owned and not mixed.bound and not mixed.host_diag
     print("PASS M7 A3: all eight native stream descriptors and legacy refusal")
+
+    # M7 A4: cache refill while the DOC lease is active. All eight tracks
+    # must be sequenced in all 12 patterns plus the revisit of pattern 0.
+    for all_stream in (False,True):
+        long_song=gen.eight_a2_fixture(12,True,all_stream=all_stream)
+        long=base.run(p,long_song,direct=True,wide_stream=True,allow_live_read=True,keys=(0xcd,0xb4,0xc4,0x8d,0xd1))
+        assert long.mli==[0x40,0x41,0x65],long.mli
+        assert set(d[0] for d in long.descriptors)==set(range(8 if all_stream else 4)),long.descriptors
+        assert long.live_source_reads and len(long.live_source_reads)%16==0,long.live_source_reads
+        assert sum(d[0]==0 for d in long.descriptors)==13,long.descriptors
+        assert not long.owned and not long.bound and not long.enabled and not long.host_diag
+        assert long.handler is None
+    fault=base.run(p,long_song,direct=True,wide_stream=True,allow_live_read=True,live_read_fail=True,keys=(0xcd,0xb4,0xc4,0x8d,0xd1))
+    assert fault.live_source_reads and not fault.owned and not fault.bound and not fault.enabled and fault.handler is None
+    assert fault.commands[-2:]==[0x3b,0x34],fault.commands
+    # Old FPGA still refuses upper streamed tracks, even in cached score.
+    old=base.run(p,long_song,direct=True,keys=(0xb4,0xc4,0x8d,0xd1))
+    assert not old.writes and not old.vwrites and not old.owned
+    print("PASS M7 A4: cached hybrid/full streams, live reads under lease, revisit, fail-closed on refill error")
