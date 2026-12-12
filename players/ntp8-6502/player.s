@@ -2604,7 +2604,6 @@ init_pairs:
     ; Keep the small-score resident path and exact existing thresholds.
     ldx #15
     ldy #4
-    cmp #17
     pha
     lda song+5
     cmp #8
@@ -4123,8 +4122,8 @@ cache_select:
     jmp aux_select
 :
     jmp eight_cache_select
-; A5: 8 x 2KiB cache at $7000..$AFFF. Never use PATSTAGE for
-; eight-track scores. No aux required.
+; A6R2: 16 x 1KiB or 8 x 2KiB at $7000..$AFFF.
+; Never use PATSTAGE on the unified path. No AUX required.
 pattern_pages24:
     asl
     rol cache_shift_hi
@@ -4251,7 +4250,7 @@ eight_cache_hit:
     sta read_cell+2
     clc
     rts
-; A5: eight associative slots, prefer natural modulo slot unless it is
+; A6R2: associative slots, prefer natural modulo slot unless it is
 ; the current pattern. No IRQ-side I/O. Partial fills are never published.
 eight_find:
     ldx cache_mask
