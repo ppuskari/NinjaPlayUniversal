@@ -10,6 +10,7 @@ def main():
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument("root",type=Path)
     ap.add_argument("--a3",action="store_true",help="limit streamed scores to 8 patterns")
+    ap.add_argument("--a5",action="store_true",help="report E3/E4/E7 as unsupported for the frozen A5 baseline")
     args=ap.parse_args()
     if not args.root.is_dir():ap.error("root must be a local directory")
     found=[]
@@ -31,7 +32,7 @@ def main():
             # Report unsupported extended effects instead of claiming compatibility.
             cells=data[info["pattern_offset"]:info["sample_offset"]]
             ext=sorted({cells[i+3]>>4 for i in range(0,len(cells),4)
-                        if cells[i+2]==14 and cells[i+3]>>4 in (3,4,7,15)})
+                        if cells[i+2]==14 and cells[i+3]>>4 in ((3,4,7,15) if args.a3 or args.a5 else (15,))})
             effects=sorted({cells[i+2] for i in range(0,len(cells),4) if cells[i+2]>15})
             used=set()
             for j in range(0,len(cells),4):
