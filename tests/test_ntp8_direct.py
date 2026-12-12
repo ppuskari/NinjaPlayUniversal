@@ -5,10 +5,11 @@ import test_ntp8_file as base
 from test_ntp8_stream import StreamMemory
 from test_ntp8_aux import AuxMemory
 class DirectMemory(StreamMemory):
-    def __init__(self,program,song,bad_reply=False,**kw):
+    def __init__(self,program,song,bad_reply=False,allow_live_read=False,live_read_fail=False,**kw):
         super().__init__(program,song,**kw)
         self.reply=deque();self.path_bytes=bytearray();self.path_armed=False
         self.bad_reply=bad_reply;self.source_reads=[]
+        self.allow_live_read=allow_live_read;self.live_read_fail=live_read_fail;self.live_source_reads=[]
     def __getitem__(self,a):
         if a==0xc0b3:return 2|(128 if self.reply else 0)
         if a==0xc0b5:
@@ -35,7 +36,12 @@ class DirectMemory(StreamMemory):
                 self.reply.extend(bytes([17,2])+(0x240000).to_bytes(4,'little')+
                     self.size.to_bytes(4,'little')*2+zlib.crc32(self.song).to_bytes(4,'little'))
             elif v==0x3f:
-                assert self.scanned and self.owned and not self.enabled
+                assert self.scanned and self.owned
+                if self.enabled:
+                    assert self.allow_live_read and self.bound
+                    self.live_source_reads.append(arg)
+                    if self.live_read_fail:
+                        self.rc=0xf2;return
                 assert arg<self.size
                 self.source_reads.append(arg)
                 b=self.song[arg:arg+128]
