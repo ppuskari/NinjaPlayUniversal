@@ -8,10 +8,10 @@ KBD = $C000
 KBDSTRB = $C010
 MLI = $BF00
 GLU = $C080
-song = $6a00 ; 512B code growth; max resident score ends below $AC00
+song = $6c00 ; A2 code growth; score ends below $AF00
 STAGE = $AF00
 PATSTAGE = $AC00
-PATCACHE = $6c00
+PATCACHE = $6e00
 IOBUF = $B000
 .macro PRINT msg
     lda #<msg
@@ -683,6 +683,10 @@ restart_voice:
     beq :+
     jmp stream_restart
 :
+    ; High tracks never own stream descriptors; E7 aliases modulo four.
+    lda track
+    cmp #4
+    bcs restart_resident
     ; Disarm the old odd-voice descriptor before a resident note can
     ; accidentally match the streamed RTS/control combination.
     ldy #$e7
@@ -938,6 +942,27 @@ stopped:
     PRINT timeout_msg
 :
     PRINT done_msg
+    PRINT a2_stats
+    lda tick_peak
+    jsr $fdda
+    lda #$a0
+    jsr COUT
+    lda tick_late+1
+    jsr $fdda
+    lda tick_late
+    jsr $fdda
+    lda #$a0
+    jsr COUT
+    lda tick_saturated
+    jsr $fdda
+    lda #$a0
+    jsr COUT
+    lda cache_misses+1
+    jsr $fdda
+    lda cache_misses
+    jsr $fdda
+    lda #$8d
+    jsr COUT
     lda aux_active
     beq :+
     jsr aux_report
@@ -1154,8 +1179,15 @@ via_ack:
     sta irq_phase
     lda pending
     cmp #$ff
-    beq irq_done
+    bne :+
+    inc tick_saturated
+    jmp irq_done
+:
     inc pending
+    lda pending
+    cmp tick_peak
+    bcc irq_done
+    sta tick_peak
 irq_done:
     clc
     rts
@@ -1207,6 +1239,13 @@ tick_abort:
     sec
     rts
 tick_ready:
+    lda pending
+    cmp #2
+    bcc :+
+    inc tick_late
+    bne :+
+    inc tick_late+1
+:
     lda pending
     cmp #2
     bcc :+
@@ -1299,6 +1338,10 @@ saved_hi: .byte 0
 allocated: .byte 0
 armed: .byte 0
 pending: .byte 0
+tick_peak: .byte 0
+tick_saturated: .byte 0
+tick_late: .word 0
+a2_stats: .byte "TICK PEAK/LATE/SAT/CACHE MISS: ",0
 timeout: .byte 0
 cleanup_timeout: .byte 0
 allow_stale: .byte 0
@@ -2333,16 +2376,18 @@ init_pairs:
     bne :+
     jmp score_invalid
 :
-    ; A1 eight-track files must fit entirely in main RAM (8 x 2KiB).
+    ; Eight 2KiB or sixteen 1KiB patterns fit resident. Larger 8-track
+    ; scores use the SDRAM snapshot and eight direct-mapped cache slots.
     ldx song+5
     cpx #8
     bne four_cache_limit
     cmp #9
     bcc :+
-    jmp score_invalid
+    bcs enable_cache
 four_cache_limit:
     cmp #17
     bcc :+
+enable_cache:
     lda #1
     sta cache_mode
 :
@@ -2383,7 +2428,7 @@ four_cache_limit:
     sta score_hi
 header_size_ready:
     lda score_hi
-    cmp #$42
+    cmp #$43
     bcc :+
     jmp score_invalid
 :
@@ -2454,10 +2499,7 @@ save_pattern_base:
     bpl save_pattern_base
     lda song+7
     ldx #0
-    asl
-    rol cache_shift_hi
-    asl
-    rol cache_shift_hi
+    jsr pattern_pages24
     clc
     adc mark_pos+1
     sta mark_pos+1
@@ -2487,8 +2529,15 @@ capability_ok:
     ; Stream-only songs use verified whole-file SDRAM staging after consent.
     lda cache_mode
     beq :+
+    lda song+5
+    cmp #8
+    beq eight_cache_check
     lda aux_active
     bne :+
+    jmp close_format
+eight_cache_check:
+    lda stream_required
+    beq :+
     jmp close_format
 :
     ; Host parser/score validation stays authoritative. The MCU checks
@@ -2952,6 +3001,13 @@ order_read:
     jsr phase_marker
     lda cache_mode
     beq validate_resident_cells
+    lda song+5
+    cmp #8
+    beq eight_cache_preflight
+    lda aux_requested
+    bne :+
+    jmp invalid
+:
     lda aux_requested
     beq :+
     jsr aux_prepare
@@ -2963,6 +3019,14 @@ order_read:
     lda #13
     jsr phase_marker
     jmp validate_cached_score
+eight_cache_preflight:
+    lda stream_required
+    beq :+
+    jmp invalid
+:
+    lda #13
+    jsr phase_marker
+    jmp validate_eight_cache
 validate_resident_cells:
     lda #0
     sta check_track
@@ -2993,6 +3057,15 @@ cell_check:
     cmp #3
     beq bad_sustain_cell
     ldx check_track
+    ; Existing FPGA has four stream descriptors. Reject any explicit
+    ; streamed instrument on high tracks (including instrument-only cells).
+    cpx #4
+    bcc :+
+    lda inst_kind,y
+    and #8
+    beq :+
+    jmp invalid
+:
     lda track_pair,x
     bne cell_pair_ok
     lda inst_partner,y
@@ -3682,12 +3755,6 @@ norm_inst:
     bcc :+
     jmp norm_error_near
 :
-    ; Eight-channel stream hardware is not certified in A1.
-    lda song+5
-    cmp #8
-    bne :+
-    jmp norm_error_near
-:
     lda #1
     sta stream_required
     ldy norm_index
@@ -3873,6 +3940,11 @@ cache_store:
     rts
 cache_select:
     sta cache_pattern
+    ldx song+5
+    cpx #8
+    bne :+
+    jmp eight_cache_select
+:
     ldx aux_active
     beq :+
     jmp aux_select
@@ -3943,6 +4015,123 @@ cache_hit:
     sta read_cell+2
     clc
     rts
+; A2: 8 x 2KiB cache at $6E00..$ADFF. Never use PATSTAGE for
+; eight-track scores. Refill only on pattern boundaries; no aux required.
+pattern_pages24:
+    asl
+    rol cache_shift_hi
+    asl
+    rol cache_shift_hi
+    ldx song+5
+    cpx #8
+    bne :+
+    asl
+    rol cache_shift_hi
+:
+    rts
+validate_eight_cache:
+    lda #0
+    sta cache_pattern
+    ldx #7
+    lda #$ff
+:
+    sta cache_tag,x
+    dex
+    bpl :-
+eight_preflight_loop:
+    jsr eight_cache_read
+    bcs eight_cache_bad
+    inc cache_pattern
+    lda cache_pattern
+    cmp song+7
+    bne eight_preflight_loop
+    clc
+    rts
+eight_cache_addr:
+    lda cache_pattern
+    and #7
+    tax
+    asl
+    asl
+    asl
+    clc
+    adc #>PATCACHE
+    sta cache_dest_hi
+    rts
+eight_cache_read:
+    jsr eight_cache_addr
+    lda #$ff
+    sta cache_tag,x
+    lda cache_dest_hi
+    sta read_addr+1
+    lda #0
+    sta read_addr
+    sta request
+    lda #8
+    sta request+1
+    jsr read_exact
+    bcs eight_cache_bad
+    lda #0
+    sta check_track
+    sta read_cell+1
+    sta pattern_end_lo
+    lda cache_dest_hi
+    sta read_cell+2
+    clc
+    adc #8
+    sta pattern_end_hi
+    jsr cell_check
+    bcs eight_cache_bad
+    jsr eight_cache_addr
+    lda cache_pattern
+    sta cache_tag,x
+    clc
+    rts
+eight_cache_bad:
+    sec
+    rts
+eight_cache_select:
+    jsr eight_cache_addr
+    lda cache_tag,x
+    cmp cache_pattern
+    beq eight_cache_hit
+    inc cache_misses
+    bne :+
+    inc cache_misses+1
+:
+    lda pattern_file_base
+    sta mark_pos
+    lda #0
+    sta cache_shift_hi
+    lda cache_pattern
+    jsr pattern_pages24
+    clc
+    adc pattern_file_base+1
+    sta mark_pos+1
+    lda cache_shift_hi
+    adc pattern_file_base+2
+    sta mark_pos+2
+    jsr direct_seek
+    jsr eight_cache_read
+    bcs eight_cache_bad
+eight_cache_hit:
+    lda row_count
+    asl
+    asl
+    asl
+    asl
+    asl
+    sta read_cell+1
+    lda row_count
+    lsr
+    lsr
+    lsr
+    clc
+    adc cache_dest_hi
+    sta read_cell+2
+    clc
+    rts
+cache_misses: .word 0
 cache_mode: .byte 0
 cache_pattern: .byte 0
 cache_shift_hi: .byte 0
@@ -5120,6 +5309,12 @@ reset_song:
     sta aux_idle_pages+1
     sta aux_backlog
     sta aux_backlog+1
+    sta tick_peak
+    sta tick_late
+    sta tick_late+1
+    sta tick_saturated
+    sta cache_misses
+    sta cache_misses+1
     ldx #31
 reset_lengths:
     sta stream_len_hi,x
