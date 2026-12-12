@@ -95,3 +95,4 @@ if __name__=='__main__':
     (out/'STREAM.EIGHT.HYBRID.NTP').write_bytes(eight_a2_fixture())
     (out/'STREAM.EIGHT.CACHE.NTP').write_bytes(eight_a2_fixture(12,False))
     (out/'STREAM.EIGHT.FULL.NTP').write_bytes(eight_a2_fixture(all_stream=True))
+    (out/'STREAM.EIGHT.LONG.NTP').write_bytes(eight_a2_fixture(12,True,all_stream=True))
