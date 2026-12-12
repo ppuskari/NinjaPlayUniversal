@@ -1,7 +1,7 @@
 name: M6D direct SD player
 on:
   push:
-    branches: ['petar/m6d-panning-a4r2','petar/m6d-jukebox-recovery-a4r2a','petar/m7-ntp-eight-resident-a1','petar/m7-ntp-eight-a2','petar/m7-ntp-eight-stream-a3','petar/m7-ntp-eight-real-a4','petar/m7-ntp-eight-real-a4r1','petar/m7-ntp-eight-real-a4r2']
+    branches: ['petar/m6d-panning-a4r2','petar/m6d-jukebox-recovery-a4r2a','petar/m7-ntp-eight-resident-a1','petar/m7-ntp-eight-a2','petar/m7-ntp-eight-stream-a3','petar/m7-ntp-eight-real-a4','petar/m7-ntp-eight-real-a4r1','petar/m7-ntp-eight-real-a4r2','petar/m7-ntp-eight-prefetch-a5']
   workflow_dispatch:
 jobs:
   direct:
@@ -20,7 +20,7 @@ jobs:
       - run: python tests/test_ntp8_picker.py build-direct/NTP8.SYSTEM build-direct/STREAM.MIX.NTP
       - uses: actions/upload-artifact@v4
         with:
-          name: NTP8-M7-EIGHT-A4R2
+          name: NTP8-M7-EIGHT-A5
           path: |
             build-direct/NTP8.SYSTEM
             build-direct/player.map
