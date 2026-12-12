@@ -30,13 +30,13 @@ jobs:
             disks/M7-EIGHT-A1.PO
             build-direct/NTP8.SYSTEM
             build-direct/STREAM.EIGHT.RESIDENT.NTP
-      - name: Retain generated disk and fixture in repository
+      - name: Retain generated binaries and all fixtures in repository
         run: |
-          cp build-direct/STREAM.EIGHT.RESIDENT.NTP disks/
+          cp build-direct/STREAM*.NTP disks/
           cp build-direct/NTP8.SYSTEM disks/NTPDIAG.SYSTEM
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -f disks/M7-EIGHT-A1.PO disks/M7-EIGHT-A1.zip disks/NTPDIAG.SYSTEM disks/STREAM.EIGHT.RESIDENT.NTP
+          git add -f disks/M7-EIGHT-A1.PO disks/M7-EIGHT-A1.zip disks/NTPDIAG.SYSTEM disks/STREAM*.NTP
           if ! git diff --cached --quiet; then
             git commit -m "Retain verified M7 A1 boot disk and test fixture"
             git push origin HEAD:refs/heads/petar/m7-ntp-eight-resident-a1
