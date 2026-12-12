@@ -12,6 +12,8 @@ class StreamMemory(Original):
     def __getitem__(self,a):
         if a==0xc0b0:return ord('M')
         if a==0xc0b1:return ord('B')
+        if a==0xc0b2:return 1
+        if a==0xc0bf:return 0xa5
         if a==0xc0b3:return 2
         if a in (0xc0ba,0xc0bb):return self.seq
         if a==0xc0bc:return self.rc
