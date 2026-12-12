@@ -48,7 +48,7 @@ def eight_fixture(version=2, patterns=2):
 
 
 
-def eight_a2_fixture(patterns=2, streamed=True, bad_high=False):
+def eight_a2_fixture(patterns=2, streamed=True, bad_high=False, all_stream=False):
     """Eight tracks: 4 streamed + 4 resident, or cache-bound resident score.
     Original musical arpeggio/chord data. Orders traverse patterns and revisit
     pattern zero after cache eviction. No external music assets.
@@ -70,13 +70,13 @@ def eight_a2_fixture(patterns=2, streamed=True, bad_high=False):
     notes=(25,32,37,41,44,49,53,56)
     for pattern in range(patterns):
         for t in range(8):
-            instrument=(1+t%2) if streamed and t<4 else len(lengths)
+            instrument=(1+t%2) if streamed and (t<4 or all_stream) else len(lengths)
             if bad_high and t==7:instrument=1
             cell(pattern,0,t,notes[t]+(pattern%3)*2,instrument)
         if patterns<=8:
             # Bring individual notes in first, then all together.
             for t in range(8):
-                instrument=(1+t%2) if streamed and t<4 else len(lengths)
+                instrument=(1+t%2) if streamed and (t<4 or all_stream) else len(lengths)
                 cell(pattern,2+t*2,t,notes[t],instrument)
             cell(pattern,19,7,0,0,15,0 if pattern==patterns-1 else 6)
             if pattern<patterns-1:cell(pattern,20,7,0,0,13,0)
@@ -94,3 +94,4 @@ if __name__=='__main__':
     (out/'STREAM.EIGHT.RESIDENT.NTP').write_bytes(eight_fixture())
     (out/'STREAM.EIGHT.HYBRID.NTP').write_bytes(eight_a2_fixture())
     (out/'STREAM.EIGHT.CACHE.NTP').write_bytes(eight_a2_fixture(12,False))
+    (out/'STREAM.EIGHT.FULL.NTP').write_bytes(eight_a2_fixture(all_stream=True))
