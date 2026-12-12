@@ -683,9 +683,9 @@ restart_voice:
     beq :+
     jmp stream_restart
 :
-    ; High tracks never own stream descriptors; E7 aliases modulo four.
+    ; Never disarm a nonexistent descriptor on the legacy FPGA.
     lda track
-    cmp #4
+    cmp stream_track_limit
     bcs restart_resident
     ; Disarm the old odd-voice descriptor before a resident note can
     ; accidentally match the streamed RTS/control combination.
@@ -2336,6 +2336,15 @@ path_ready:
     sta source_version
     sta stream_required
     sta cache_mode
+    ; Slot status bit 7 advertises eight stream descriptors. Old FPGA
+    ; still supports A2 hybrid songs and must never see high E7 writes.
+    ldy #4
+    ldx slot_offset
+    lda GLU+9,x
+    bpl :+
+    ldy #8
+:
+    sty stream_track_limit
     lda #1
     sta file_open
     ldx #7
@@ -3060,9 +3069,9 @@ cell_check:
     cmp #3
     beq bad_sustain_cell
     ldx check_track
-    ; Existing FPGA has four stream descriptors. Reject any explicit
-    ; streamed instrument on high tracks (including instrument-only cells).
-    cpx #4
+    ; Reject explicit streamed instruments beyond the advertised hardware
+    ; capability, including instrument-only cells.
+    cpx stream_track_limit
     bcc :+
     lda inst_kind,y
     and #8
@@ -3852,6 +3861,7 @@ norm_index: .byte 0
 norm_dest: .byte 0
 norm_tmp: .byte 0
 stream_required: .byte 0
+stream_track_limit: .byte 4
 stream_required_msg: .byte "STREAMED INSTRUMENT NEEDS M6C.",13,0
 
 ; Validate every disk pattern before consent, warm the first sixteen slots.
