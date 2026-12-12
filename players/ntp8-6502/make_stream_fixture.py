@@ -86,6 +86,22 @@ def eight_a2_fixture(patterns=2, streamed=True, bad_high=False, all_stream=False
     waves=b''.join(bytes(round(128+80*math.sin(2*math.pi*j/(64 if k<len(lengths)-1 else 256))) for j in range(n)) for k,n in enumerate(lengths))
     return header+patt+waves
 
+def eight_prefetch_fixture():
+    """12 patterns in collision-heavy order; unique per-pattern sample
+    offsets on track zero expose stale/corrupt cache tags. Each pattern has
+    48 ticks (8 rows), enough for 32 incremental slices at 125 BPM."""
+    data=bytearray(eight_a2_fixture(12,True,all_stream=True))
+    order_base=10+24+45
+    orders=(0,8,1,9,2,10,3,11,4,5,6,7,0)
+    data[order_base:order_base+len(orders)]=bytes(orders)
+    base=order_base+len(orders)
+    for p in range(12):
+        off=base+p*2048
+        data[off+2:off+4]=bytes((9,p+1))
+        data[off+2*32+7*4:off+2*32+7*4+4]=bytes(4)
+        data[off+7*32+7*4:off+7*32+7*4+4]=bytes((0,0,13,0))
+    return bytes(data)
+
 if __name__=='__main__':
     out=Path(sys.argv[1]);out.mkdir(exist_ok=True,parents=True)
     (out/'STREAM.NTP').write_bytes(fixture())
@@ -96,3 +112,4 @@ if __name__=='__main__':
     (out/'STREAM.EIGHT.CACHE.NTP').write_bytes(eight_a2_fixture(12,False))
     (out/'STREAM.EIGHT.FULL.NTP').write_bytes(eight_a2_fixture(all_stream=True))
     (out/'STREAM.EIGHT.LONG.NTP').write_bytes(eight_a2_fixture(12,True,all_stream=True))
+    (out/'STREAM.EIGHT.PREFETCH.NTP').write_bytes(eight_prefetch_fixture())
