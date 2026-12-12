@@ -352,3 +352,47 @@ if song[6]==3:
     assert [d[1] for d in jumped.descriptors if d[0]==0]==[start+256*(n+1) for n in jump_orders],jumped.descriptors
     assert not jumped.host_diag and not jumped.owned and jumped.handler is None
     print("PASS M7 A5: collision-heavy order, unique streamed offsets, bounded demand miss, clean playback")
+
+    # A6: exact emitted per-track DOC frequency/gain values. Resident and
+    # streamed cases must keep the same pitch/effect semantics.
+    def freq(period):
+        return (113500627+(1645*period)//2)//(1645*period)
+    def freq_trace(m,osc):
+        lo=[v for r,v in m.events if r==osc]
+        hi=[v for r,v in m.events if r==osc+32]
+        assert len(lo)==len(hi),(osc,lo,hi)
+        return [a+256*b for a,b in zip(lo,hi) if a or b]
+    def gain_trace(m,osc):
+        return [v for r,v in m.events if r==osc+64 and v]
+    def gain(vol):return min(64,max(0,vol))*180//64
+    period=428
+    sq=[15,15,15,15,-15]
+    ramp=[0,3,7,11,-14]
+    sine=[0,11,15,11,0]
+    for streamed in (False,True):
+        data=gen.eight_effect_fixture(streamed)
+        fx=base.run(p,data,direct=True,wide_stream=True,keys=(0xcd,0xb4,0xc4,0x8d,0xd1))
+        # All tracks are paired. Streamed pitch is emitted to both
+        # registers by doc_write_pair; observe the base oscillator.
+        for t,deltas in ((0,sq*2),(1,ramp*2),(2,sq+[-15,-15,-15,15,15]),(7,sine*2)):
+            expected=[freq(period)]+[freq(period-d) for d in deltas]
+            actual=freq_trace(fx,t*2)
+            assert actual==expected,(streamed,t,expected,actual)
+        for t,deltas in ((3,sq*2),(4,ramp*2)):
+            actual=gain_trace(fx,t*2)
+            expected=[gain(32)]+[gain(32+d) for d in deltas]
+            assert actual==expected,(streamed,t,expected,actual)
+        smooth=[period-4*i for i in range(1,16)]
+        quant=[404]*6+[381]*4+smooth[10:]
+        assert freq_trace(fx,10)==[freq(period)]+list(map(freq,quant)),freq_trace(fx,10)
+        assert freq_trace(fx,12)==[freq(period)]+list(map(freq,smooth)),freq_trace(fx,12)
+        assert not fx.host_diag and not fx.owned and not fx.bound and fx.handler is None
+        starts=[r for r,v in fx.events if 0xa0<=r<0xb0 and not v&1]
+        for t in (5,6):
+            assert starts.count(0xa0+2*t+(1 if streamed else 0))==1,starts
+        # Unsupported EF still fails closed before the first DOC write.
+        bad=bytearray(data);off=10+24+15*bad[6]+1
+        bad[off+32+2:off+32+4]=bytes((14,0xff))
+        invalid=base.run(p,bytes(bad),direct=True,wide_stream=True,keys=(0xcd,0xb4,0xc4,0x8d,0xd1))
+        assert not invalid.writes and not invalid.vwrites and not invalid.owned
+    print("PASS M7 A6: E3 tuned glissando preserves slide accumulator; E4/E7 square/ramp, phase memory, sine and EF refusal")
