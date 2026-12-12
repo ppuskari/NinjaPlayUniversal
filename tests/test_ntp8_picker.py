@@ -254,3 +254,17 @@ if song[6]==3:
         rejected=base.run(p,invalid,direct=True,keys=(0xb4,0xc4,0x8d,0xd1))
         assert not rejected.writes and not rejected.vwrites and not rejected.owned
     print("PASS M7 A2: eight-track hybrid, 12-pattern cache + revisit, no high descriptor alias, safe reject")
+
+    full=base.run(p,gen.eight_a2_fixture(all_stream=True),direct=True,wide_stream=True,keys=(0xcd,0xb4,0xc4,0x8d,0xd1))
+    assert full.mli==[0x40,0x41,0x65],full.mli
+    assert {d[0] for d in full.descriptors}==set(range(8)),full.descriptors
+    starts={r-0xa0 for r,v in full.events if 0xa0<=r<0xc0 and not v&1}
+    assert set(range(1,16,2))<=starts,starts
+    assert not full.owned and not full.bound and not full.enabled and not full.host_diag
+    old=base.run(p,gen.eight_a2_fixture(all_stream=True),direct=True,keys=(0xb4,0xc4,0x8d,0xd1))
+    assert not old.writes and not old.vwrites and not old.owned
+    # Exercise upper descriptor clearing for mixed resident/streamed voices.
+    mixed=base.run(p,gen.eight_a2_fixture(bad_high=True),direct=True,wide_stream=True,keys=(0xcd,0xb4,0xc4,0x8d,0xd1))
+    assert {0,1,2,3,7}=={d[0] for d in mixed.descriptors},mixed.descriptors
+    assert not mixed.owned and not mixed.bound and not mixed.host_diag
+    print("PASS M7 A3: all eight native stream descriptors and legacy refusal")
