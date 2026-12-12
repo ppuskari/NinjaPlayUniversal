@@ -488,6 +488,8 @@ clear_tracks:
     ; Wait for first hardware tick before row zero, like native NTP.
     jsr wait_one_tick
     bcs initial_stop
+    lda #1
+    sta playback_started
     inc diag_stage
     jmp next_row
 initial_stop:
@@ -945,27 +947,26 @@ stopped:
     PRINT timeout_msg
 :
     PRINT done_msg
-    PRINT a2_stats
+    ; Keep the last actual playback counters across browser redraws and
+    ; failed loads. This storage is in CODE, never the pattern cache.
+    lda playback_started
+    beq :+
     lda tick_peak
-    jsr $fdda
-    lda #$a0
-    jsr COUT
-    lda tick_late+1
-    jsr $fdda
+    sta last_tick_peak
     lda tick_late
-    jsr $fdda
-    lda #$a0
-    jsr COUT
+    sta last_tick_late
+    lda tick_late+1
+    sta last_tick_late+1
     lda tick_saturated
-    jsr $fdda
-    lda #$a0
-    jsr COUT
-    lda cache_misses+1
-    jsr $fdda
+    sta last_tick_sat
     lda cache_misses
-    jsr $fdda
-    lda #$8d
-    jsr COUT
+    sta last_cache_misses
+    lda cache_misses+1
+    sta last_cache_misses+1
+    lda #1
+    sta last_stats_valid
+    jsr print_last_stats
+:
     lda aux_active
     beq :+
     jsr aux_report
@@ -1368,7 +1369,13 @@ pending: .byte 0
 tick_peak: .byte 0
 tick_saturated: .byte 0
 tick_late: .word 0
-a2_stats: .byte "TICK PEAK/LATE/SAT/CACHE MISS: ",0
+a2_stats: .byte "LAST TICK PEAK/LATE/SAT/MISS: ",0
+last_stats_valid: .byte 0
+last_tick_peak: .byte 0
+last_tick_late: .word 0
+last_tick_sat: .byte 0
+last_cache_misses: .word 0
+playback_started: .byte 0
 timeout: .byte 0
 cleanup_timeout: .byte 0
 allow_stale: .byte 0
@@ -5382,6 +5389,7 @@ reset_song:
     sta aux_idle_pages+1
     sta aux_backlog
     sta aux_backlog+1
+    sta playback_started
     sta tick_peak
     sta tick_late
     sta tick_late+1
@@ -5642,8 +5650,36 @@ browser_print_end:
     lda browser_idx
     cmp browser_count
     bne browser_draw_row
+    jmp browser_draw_done
+print_last_stats:
+    PRINT a2_stats
+    lda last_tick_peak
+    jsr $fdda
+    lda #$a0
+    jsr COUT
+    lda last_tick_late+1
+    jsr $fdda
+    lda last_tick_late
+    jsr $fdda
+    lda #$a0
+    jsr COUT
+    lda last_tick_sat
+    jsr $fdda
+    lda #$a0
+    jsr COUT
+    lda last_cache_misses+1
+    jsr $fdda
+    lda last_cache_misses
+    jsr $fdda
+    lda #$8d
+    jsr COUT
+    rts
 browser_draw_done:
     PRINT picker_help
+    lda last_stats_valid
+    beq :+
+    jsr print_last_stats
+:
     lda diag_saved
     beq :+
     PRINT diag_msg
