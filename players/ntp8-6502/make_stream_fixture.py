@@ -127,6 +127,28 @@ def eight_effect_fixture(streamed=False):
     cell(6,7,e=15,x=0)
     return bytes(data)
 
+def four_prefetch_fixture(streamed=True):
+    """20 distinct 1KiB patterns, collision-heavy orders including slot 15.
+    Unique 9xx offsets or resident pitches prove cache identity."""
+    patterns=20
+    orders=(0,16,1,17,15,19,2,18,3,4,5,6,7,8,9,10,11,12,13,14,0,15)
+    header=b'nfc!'+bytes((2,4,2 if streamed else 1,patterns,len(orders),0))
+    header+=b''.join(bytes((t&1,0x20+2*t,0x80+2*t)) for t in range(4))
+    def inst(kind,n,pos,loop,page,rts):
+        return bytes((kind,))+n.to_bytes(3,'little')+pos.to_bytes(3,'little')+loop.to_bytes(3,'little')+bytes((32,0,page,rts,0))
+    if streamed:header+=inst(8,8192,0,0,0,9)
+    header+=inst(5,256,0,0,4,0)
+    header+=bytes(orders)
+    patt=bytearray(patterns*1024)
+    for p in range(patterns):
+        for t in range(4):
+            at=p*1024+t*4
+            patt[at:at+4]=bytes((25+p,1 if t==0 or not streamed else 2,9 if streamed and t==0 else 0,p+1 if streamed and t==0 else 0))
+        # Four rows at speed 6: 24 ticks for 16 incremental slices.
+        patt[p*1024+3*16+12:p*1024+3*16+16]=bytes((0,0,13,0))
+    wave=bytes([128,160,192,160,128,96,64,96])
+    return header+patt+wave*(1024 if streamed else 0)+wave*32
+
 if __name__=='__main__':
     out=Path(sys.argv[1]);out.mkdir(exist_ok=True,parents=True)
     (out/'STREAM.NTP').write_bytes(fixture())
@@ -139,3 +161,5 @@ if __name__=='__main__':
     (out/'STREAM.EIGHT.LONG.NTP').write_bytes(eight_a2_fixture(12,True,all_stream=True))
     (out/'STREAM.EIGHT.PREFETCH.NTP').write_bytes(eight_prefetch_fixture())
     (out/'STREAM.EIGHT.EFFECTS.NTP').write_bytes(eight_effect_fixture(True))
+    (out/'STREAM.FOUR.PREFETCH.NTP').write_bytes(four_prefetch_fixture())
+    (out/'STREAM.FOUR.CACHE.NTP').write_bytes(four_prefetch_fixture(False))
