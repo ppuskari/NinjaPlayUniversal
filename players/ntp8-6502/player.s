@@ -874,6 +874,16 @@ advance_row:
     lda flow_kind
     cmp #1
     bne break_order
+    ; Jukebox-once: Bxx returning to an already entered order at row
+    ; zero is a song-level repeat. E6x and repeated pattern IDs are not.
+    lda browser_juke
+    cmp #1
+    bne :+
+    lda flow_dest
+    jsr order_seen
+    beq :+
+    jmp song_finished
+:
     lda flow_dest
     sta order_index
     lda #0
@@ -1423,7 +1433,7 @@ playback_started: .byte 0
 timeout: .byte 0
 cleanup_timeout: .byte 0
 allow_stale: .byte 0
-prompt: .byte 13,"NINJAPLAY A6R2",13,"DOC SAMPLES REPLACED ON PLAY",13,"A=AUX B=DEMAND M=COPY T=STALE",13,"L=MEDIA SLOT (DEFAULT 3)",13,"DOC/MB SLOT 1-7: ",0
+prompt: .byte 13,"NINJAPLAY A6R3",13,"DOC SAMPLES REPLACED ON PLAY",13,"A=AUX B=DEMAND M=COPY T=STALE",13,"L=MEDIA SLOT (DEFAULT 3)",13,"DOC/MB SLOT 1-7: ",0
 stale_allowed: .byte 0
 busy_msg: .byte "NO IDLE-LOOKING T1. CHECK MB IOSEL.",13,0
 stale_msg: .byte "STALE T1 OVERRIDE. NO OTHER TIMER USER.",13,0
@@ -3386,6 +3396,17 @@ invalid:
     sec
     rts
 select_pattern:
+    lda browser_juke
+    cmp #1
+    bne :+
+    lda row_count
+    bne :+
+    lda order_index
+    jsr order_seen
+    lda played_orders,x
+    ora size_pages,y
+    sta played_orders,x
+:
     ldx order_index
 select_order_read:
     lda song,x
@@ -5633,7 +5654,7 @@ copy_changed_msg: .byte "RETRY SOURCE CHANGED. STOPPED.",13,0
 juke_skip_msg: .byte "JUKEBOX: SKIPPING FAILED SONG.",13,0
 picker_required: .byte "CHECK MEDIA SLOT / MCU.",13,0
 picker_title: .byte "NINJAPLAY SD LIBRARY",13,"FOLDER: /",0
-picker_help: .byte 13,"U/D OR ARROWS  RETURN PLAY/OPEN  J JUKEBOX",13,"F/G PAGE  B PARENT  L RELOAD  Q QUIT",13,0
+picker_help: .byte 13,"U/D OR ARROWS  RETURN PLAY/OPEN",13,"J JUKE ONCE  R JUKE LOOP  N NEXT",13,"F/G PAGE  B PARENT  L RELOAD  Q QUIT",13,0
 picker_error: .byte 13,"DIRECTORY ERROR. L RELOAD OR B PARENT.",13,0
 picker_empty: .byte "(NO NTP FILES OR FOLDERS)",13,0
 picker_wait: .byte "READING DIRECTORY...",13,0
@@ -5680,6 +5701,7 @@ reset_song:
     ldx #31
 reset_lengths:
     sta stream_len_hi,x
+    sta played_orders,x
     dex
     bpl reset_lengths
     rts
@@ -6003,6 +6025,10 @@ browser_keys:
     bne :+
     jmp browser_start_juke
 :
+    cmp #'R'
+    bne :+
+    jmp browser_start_repeat
+:
     cmp #'U'
     beq browser_up
     cmp #'D'
@@ -6087,8 +6113,12 @@ browser_parent_found:
     dex
     stx browser_dir
     jmp browser_open
+browser_start_repeat:
+    lda #2
+    bne browser_set_juke
 browser_start_juke:
     lda #1
+browser_set_juke:
     sta browser_juke
     jmp browser_juke_pick
 browser_resume:
@@ -6281,3 +6311,20 @@ mb_operands:
     .word mbfix43+1
     .word mbfix44+1
 mb_operands_end:
+
+; A=order number. Return A=nonzero if row zero was entered on this
+; song's current pass; X=bitmap byte, Y=bit index. 256 order positions.
+; Mark positions, never pattern IDs. No access to AUX or cache payload.
+order_seen:
+    pha
+    and #7
+    tay
+    pla
+    lsr
+    lsr
+    lsr
+    tax
+    lda played_orders,x
+    and size_pages,y
+    rts
+played_orders: .res 32,0
