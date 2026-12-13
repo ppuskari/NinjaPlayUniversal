@@ -482,3 +482,67 @@ if song[6]==3:
     assert not jumped4.host_diag and not jumped4.owned and jumped4.handler is None
     base.Memory=PickerMemory
     print("PASS M7 A6R2: four-track 20-pattern resident/streamed cache, slot 15, redirected prefetch, idle-fault cleanup, slot 2 relocation, no AUX")
+
+    # A6R3: finite E6x loop, repeated pattern at different order positions,
+    # forward Bxx, backward Bxx to previously unvisited row zero, then
+    # D00 reentry into a visited order. J must advance; R/RETURN must not.
+    def looping_fixture(tracks,patterns):
+        orders=(0,1,0,2,3)
+        header=b'nfc!'+bytes((2,tracks,1,patterns,len(orders),0))
+        header+=b''.join(bytes((t&1,0x20+2*t,0x80+2*t)) for t in range(tracks))
+        header+=bytes((5,0,1,0,0,0,0,0,0,0,48,0,4,0,0))
+        header+=bytes(orders)
+        row=tracks*4;pattern=row*64
+        cells=bytearray(patterns*pattern)
+        def cell(p,r,t,n=0,i=0,e=0,x=0):
+            at=p*pattern+r*row+t*4
+            cells[at:at+4]=bytes((n,i,e,x))
+        cell(0,0,0,25,1)
+        cell(0,1,0,26,1)
+        cell(0,1,tracks-1,e=14,x=0x60)
+        cell(0,2,tracks-1,e=14,x=0x62)
+        cell(0,3,tracks-1,e=13,x=0)
+        cell(1,0,0,30,1)
+        cell(1,1,tracks-1,e=11,x=3)
+        cell(2,0,0,32,1)
+        cell(2,1,tracks-1,e=11,x=2)
+        cell(3,0,tracks-1,e=15,x=0)
+        return header+cells+bytes([128,160,192,160,128,96,64,96])*32
+
+    expected=[freq(n) for n in (428,404,404,404,320,285,428,404,404,404)]
+    # Track-0 base oscillator starts once per note. Capture exact pitch
+    # sequence, rather than counting pattern IDs or total duration.
+    for tracks,patterns in ((4,4),(4,20),(8,4),(8,12)):
+        data=looping_fixture(tracks,patterns)
+        once=base.run(p,data,direct=True,wide_stream=True,keys=(0xcd,0xb4,0xc4,0xca,0xd1))
+        assert once.loads==["ELYSIUM.NTP","LIVININS.NTP"],once.loads
+        assert freq_trace(once,0)==expected*2,(tracks,patterns,freq_trace(once,0),expected)
+        assert once.mli==[0x40,0x41,0x40,0x41,0x65] and not once.host_diag
+        assert not once.owned and not once.bound and once.handler is None
+
+    class LoopControl(PickerMemory):
+        def __init__(self,*a,repeat=False,**kw):
+            super().__init__(*a,**kw)
+            self.repeat=repeat;self.injected=0
+        def __getitem__(self,a):
+            if a==0xc000 and self.handler is not None:
+                # Wait beyond first-pass boundary. Then N for first R
+                # song, S for second (or single RETURN song).
+                starts=sum(r==0xa0 and not v&1 for r,v in self.events)
+                if starts>=11*(self.injected+1):
+                    return 0xce if self.repeat and not self.injected else 0xd3
+            return super().__getitem__(a)
+        def __setitem__(self,a,v):
+            if a==0xc010 and self.handler is not None:
+                self.injected+=1
+            return super().__setitem__(a,v)
+    base.Memory=LoopControl
+    for repeat,keycode in ((True,0xd2),(False,0x8d)):
+        keep=base.run(p,looping_fixture(4,4),direct=True,repeat=repeat,keys=(0xcd,0xb4,0xc4,keycode,0xd1))
+        assert keep.loads==(["ELYSIUM.NTP","LIVININS.NTP"] if repeat else ["ELYSIUM.NTP"]),keep.loads
+        assert keep.injected==(2 if repeat else 1)
+        assert freq_trace(keep,0)[:len(expected)]==expected
+        assert len(freq_trace(keep,0))>len(expected)
+        assert not keep.owned and not keep.bound and keep.handler is None
+    base.Memory=PickerMemory
+    print("PASS M7 A6R3: once jukebox across both channel counts/cache paths, E6x and repeated patterns, forward/backward first visit, repeat/RETURN manual controls")
