@@ -874,16 +874,6 @@ advance_row:
     lda flow_kind
     cmp #1
     bne break_order
-    ; Jukebox-once: Bxx returning to an already entered order at row
-    ; zero is a song-level repeat. E6x and repeated pattern IDs are not.
-    lda browser_juke
-    cmp #1
-    bne :+
-    lda flow_dest
-    jsr order_seen
-    beq :+
-    jmp song_finished
-:
     lda flow_dest
     sta order_index
     lda #0
@@ -899,7 +889,7 @@ normal_advance:
     beq increment_row
     lda loop_row
     sta row_count
-    jmp seek_order
+    jmp seek_valid
 increment_row:
     inc row_count
     lda row_count
@@ -915,7 +905,20 @@ next_order:
 seek_order:
     lda order_index
     cmp song+8
-    bcc seek_valid
+    bcc :+
+    jmp song_finished
+:
+    ; Check only order transitions, not finite E6x row loops. A
+    ; repeated row-zero entry can also be reached via D00/fallthrough
+    ; after an earlier backward jump to a previously unvisited order.
+    lda browser_juke
+    cmp #1
+    bne seek_valid
+    lda row_count
+    bne seek_valid
+    lda order_index
+    jsr order_seen
+    beq seek_valid
     jmp song_finished
 seek_valid:
     jsr select_pattern
