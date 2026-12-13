@@ -523,19 +523,21 @@ if song[6]==3:
     class LoopControl(PickerMemory):
         def __init__(self,*a,repeat=False,**kw):
             super().__init__(*a,**kw)
-            self.repeat=repeat;self.injected=0
+            self.repeat=repeat;self.injected=0;self.key_pending=False
+            self.event_index=0;self.starts=0
         def __getitem__(self,a):
             if a==0xc000 and self.handler is not None:
                 # Wait beyond first-pass boundary. Then N for first R
                 # song, S for second (or single RETURN song).
-                starts=sum(r==0xa0 and not v&1 for r,v in self.events)
-                if starts>=11*(self.injected+1):
+                if self.event_index!=len(self.events):
+                    self.starts+=sum(r==0xa0 and not v&1 for r,v in self.events[self.event_index:])
+                    self.event_index=len(self.events)
+                if self.starts>=11*(self.injected+1):
+                    self.key_pending=True
                     return 0xce if self.repeat and not self.injected else 0xd3
+            if a==0xc010 and self.handler is not None and self.key_pending:
+                self.injected+=1;self.key_pending=False
             return super().__getitem__(a)
-        def __setitem__(self,a,v):
-            if a==0xc010 and self.handler is not None:
-                self.injected+=1
-            return super().__setitem__(a,v)
     base.Memory=LoopControl
     for repeat,keycode in ((True,0xd2),(False,0x8d)):
         keep=base.run(p,looping_fixture(4,4),direct=True,repeat=repeat,keys=(0xcd,0xb4,0xc4,keycode,0xd1))
