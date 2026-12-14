@@ -1048,10 +1048,12 @@ song_return:
     lda #0
     sta browser_juke
     PRINT stream_release_msg
+release_key:
     jsr key
     and #$df
     cmp #'R'
-    beq song_return
+    bne release_key
+    jmp song_return
 song_unsafe:
     jmp reset_required
 :
@@ -5663,7 +5665,7 @@ browser_dir: .res 65,0
 browser_page: .word 0
 browser_sel: .byte 0
 browser_count: .byte 0
-browser_wait: .byte 0
+browser_wait: .word 0
 browser_end: .byte 0
 browser_juke: .byte 0
 browser_idx: .byte 0
@@ -5799,8 +5801,10 @@ browser_fetch:
     lda #0
     sta browser_count
     sta browser_end
-    lda #$ff
+    lda #0
     sta browser_wait
+    lda #$10
+    sta browser_wait+1
 browser_seek_retry:
     jsr browser_seek
     bcc :+
@@ -5819,7 +5823,13 @@ browser_seek_retry:
     cmp #$1b
     beq browser_giveup
 browser_retry:
+    lda browser_wait
+    bne :+
+    dec browser_wait+1
+:
     dec browser_wait
+    lda browser_wait
+    ora browser_wait+1
     bne browser_seek_retry
 browser_giveup:
     jmp browser_failed
