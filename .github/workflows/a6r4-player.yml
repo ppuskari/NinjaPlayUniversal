@@ -23,7 +23,8 @@ jobs:
             build-direct/NTP8.SYSTEM
             build-direct/player.map
             build-direct/song.ntp
-      - run: python tests/test_ntp8_picker.py build-direct/NTP8.SYSTEM build-direct/song.ntp
+      - run: python players/ntp8-6502/make_stream_fixture.py build-direct
+      - run: python tests/test_ntp8_picker.py build-direct/NTP8.SYSTEM build-direct/STREAM.MIX.NTP
       - name: Publish verified executable on isolated branch
         if: github.event_name == 'push'
         run: |
