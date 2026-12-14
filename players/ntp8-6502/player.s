@@ -1040,29 +1040,21 @@ no_doc:
 song_return:
     jsr stream_cleanup
     lda stream_owned
-    beq song_release_ok
+    beq :+
     lda cleanup_busy
-    bne song_release_busy
-    ; An ambiguous ACK or hard failure must still preserve the lease.
-    jmp reset_required
-song_release_busy:
-    ; Only sixteen explicit F0 replies enter here. Never retry a
-    ; missing/ambiguous acknowledgement. Stop the jukebox and wait
-    ; for operator confirmation after the FTP operation has completed.
+    beq song_unsafe
     lda #1
     sta song_cancelled
     lda #0
     sta browser_juke
-    lda #5
-    sta browser_notice
-    PRINT cleanup_busy_msg
-song_release_key:
+    PRINT stream_release_msg
     jsr key
     and #$df
     cmp #'R'
-    bne song_release_key
-    jmp song_return
-song_release_ok:
+    beq song_return
+song_unsafe:
+    jmp reset_required
+:
     jsr close_file
     jsr release_memory
     lda song_cancelled
@@ -1098,29 +1090,16 @@ no_copy_retry:
     sta browser_juke
 :
     lda browser_juke
-    beq juke_return
+    beq :+
     lda play_finished
-    beq juke_failed_song
-    lda juke_result
-    ora #1
-    sta juke_result
-    jmp juke_return
-juke_failed_song:
-    lda juke_result
-    ora #2
-    sta juke_result
+    bne :+
     PRINT juke_skip_msg
-juke_return:
+:
     jmp browser_resume
 quit:
     jsr stream_cleanup
     lda stream_owned
     beq :+
-    ; Never leave the executable while the MCU owns a stream lease.
-    lda cleanup_busy
-    beq quit_unsafe
-    jmp song_release_busy
-quit_unsafe:
     jmp reset_required
 :
     jsr release_memory
@@ -5430,7 +5409,6 @@ stream_cleanup:
     bcs ss_clean_fail
     cmp #0
     bne ss_clean_fail
-    ; Confirmed unbind: an explicit BUSY retry must not repeat it.
     lda #0
     sta direct_bind_attempted
 direct_abort:
@@ -5448,8 +5426,7 @@ direct_abort_retry:
     bne ss_clean_fail
     dec cleanup_tries
     bne direct_abort_retry
-    lda #1
-    sta cleanup_busy
+    inc cleanup_busy
     rts
 direct_abort_done:
     lda #0
@@ -5656,7 +5633,7 @@ format_failure_report:
     jsr $fdda
     lda #$8d
     jmp COUT
-stream_release_msg: .byte "STREAM RELEASE FAILED. RESET CARD.",13,0
+stream_release_msg: .byte "RELEASE FAILED. R RETRY IF BUSY; ELSE RESET.",13,0
 stream_ready_msg: .byte "SDRAM DOC STREAM READY.",13,0
 stream_stage_msg: .byte "STAGING SDRAM. ESC ABORTS.",13,0
 
@@ -5686,11 +5663,9 @@ browser_dir: .res 65,0
 browser_page: .word 0
 browser_sel: .byte 0
 browser_count: .byte 0
+browser_wait: .byte 0
 browser_end: .byte 0
 browser_juke: .byte 0
-juke_result: .byte 0 ; bit 0 completed, bit 1 failed
-browser_notice: .byte 0
-browser_wait_budget: .word 0
 browser_idx: .byte 0
 browser_len: .byte 0
 browser_pos: .byte 0
@@ -5702,16 +5677,11 @@ copy_retry_crc: .res 4,0
 copy_retry_size: .res 3,0
 copy_retry_msg: .byte "COPY VERIFY FAILED. RESTAGING ONCE.",13,0
 copy_changed_msg: .byte "RETRY SOURCE CHANGED. STOPPED.",13,0
-juke_skip_msg: .byte "JUKEBOX: SKIPPING FAILED SONG.",13,0
-juke_done_msg: .byte "JUKEBOX FINISHED.",13,0
-juke_all_failed_msg: .byte "ALL SONGS FAILED. CHECK FTP GUARD.",13,0
-juke_partial_msg: .byte "JUKEBOX FINISHED WITH ERRORS.",13,0
-cleanup_busy_msg: .byte 13,"STREAM RELEASE BUSY. FINISH FTP.",13,"R RETRY RELEASE; RESET IF NEEDED.",13,0
-cleanup_recovered_msg: .byte "STREAM RELEASED. JUKEBOX STOPPED.",13,0
+juke_skip_msg: .byte "SKIP FAILED SONG. CHECK FTP GUARD.",13,0
 picker_required: .byte "CHECK MEDIA SLOT / MCU.",13,0
 picker_title: .byte "NINJAPLAY SD LIBRARY",13,"FOLDER: /",0
 picker_help: .byte 13,"U/D OR ARROWS  RETURN PLAY/OPEN",13,"J JUKE ONCE  R JUKE LOOP  N NEXT",13,"F/G PAGE  B PARENT  L RELOAD  Q QUIT",13,0
-picker_error: .byte 13,"DIRECTORY ERROR. L RELOAD OR B PARENT.",13,0
+picker_error: .byte 13,"DIR ERROR. L RELOAD / B PARENT.",13,0
 picker_empty: .byte "(NO NTP FILES OR FOLDERS)",13,0
 picker_wait: .byte "READING DIRECTORY...",13,0
 picker_pathlong: .byte "PATH TOO LONG.",13,0
@@ -5767,8 +5737,6 @@ browser_open:
     sta browser_page+1
     sta browser_sel
     sta browser_juke
-    sta browser_notice
-    sta juke_result
     jsr check_memory
     bcc :+
     PRINT mem_error
@@ -5831,12 +5799,8 @@ browser_fetch:
     lda #0
     sta browser_count
     sta browser_end
-    ; Bound the EA catalog-building retry loop. Existing mailbox
-    ; timeouts still bound each transaction; ESC cancels earlier.
-    lda #0
-    sta browser_wait_budget
-    lda #$10
-    sta browser_wait_budget+1
+    lda #$ff
+    sta browser_wait
 browser_seek_retry:
     jsr browser_seek
     bcc :+
@@ -5849,21 +5813,15 @@ browser_seek_retry:
     jmp browser_failed
 :
     lda KBD
-    bpl browser_seek_budget
+    bpl browser_retry
     bit KBDSTRB
     and #$7f
     cmp #$1b
-    beq browser_seek_giveup
-browser_seek_budget:
-    lda browser_wait_budget
-    bne :+
-    dec browser_wait_budget+1
-:
-    dec browser_wait_budget
-    lda browser_wait_budget
-    ora browser_wait_budget+1
+    beq browser_giveup
+browser_retry:
+    dec browser_wait
     bne browser_seek_retry
-browser_seek_giveup:
+browser_giveup:
     jmp browser_failed
 browser_fetch_next:
     lda #$23
@@ -5944,12 +5902,10 @@ browser_failed:
     sta browser_count
     sta browser_juke
     sta browser_sel
-    ; Never attempt to draw/use a partial or stale catalog.
     lda #1
     sta browser_end
-    lda #3
-    sta browser_notice
-    jmp browser_draw
+    PRINT picker_error
+    jmp browser_keys
 
 ; X = visible index, each row has 128 bytes (kind + name + zero).
 browser_addr:
@@ -6061,30 +6017,6 @@ print_last_stats:
     rts
 browser_draw_done:
     PRINT picker_help
-    lda browser_notice
-    beq browser_draw_stats
-    cmp #1
-    bne :+
-    PRINT juke_done_msg
-    jmp browser_draw_stats
-:
-    cmp #2
-    bne :+
-    PRINT juke_all_failed_msg
-    jmp browser_draw_stats
-:
-    cmp #3
-    bne :+
-    PRINT picker_error
-    jmp browser_draw_stats
-:
-    cmp #4
-    bne :+
-    PRINT juke_partial_msg
-    jmp browser_draw_stats
-:
-    PRINT cleanup_recovered_msg
-browser_draw_stats:
     lda last_stats_valid
     beq :+
     jsr print_last_stats
@@ -6222,9 +6154,6 @@ browser_start_juke:
     lda #1
 browser_set_juke:
     sta browser_juke
-    lda #0
-    sta juke_result
-    sta browser_notice
     jmp browser_juke_pick
 browser_resume:
     ; Never touch old PATCACHE after playback: rebuild page from catalog.
@@ -6258,24 +6187,11 @@ browser_juke_page_end:
 browser_juke_done:
     lda #0
     sta browser_juke
-    lda juke_result
-    cmp #2
-    beq juke_notice
-    cmp #3
-    bne :+
-    lda #4
-    bne juke_notice
-:
-    lda #1
-juke_notice:
-    sta browser_notice
-    ; Exact multiple of BROWSE_N: the terminating page may be empty.
-    ; Return to the preceding visible page rather than an empty picker.
     lda browser_count
-    bne juke_draw_end
+    bne juke_draw
     lda browser_page
     ora browser_page+1
-    beq juke_draw_end
+    beq juke_draw
     sec
     lda browser_page
     sbc #BROWSE_N
@@ -6286,7 +6202,7 @@ juke_notice:
     lda #BROWSE_N-1
     sta browser_sel
     jmp browser_fetch
-juke_draw_end:
+juke_draw:
     jmp browser_page_ready
 browser_choose:
     lda browser_count
