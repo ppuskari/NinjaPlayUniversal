@@ -3,7 +3,7 @@ import pathlib,sys,zlib
 import test_ntp8_file as base
 from test_ntp8_direct import DirectMemory,DirectAuxMemory
 class PickerMixin:
-    def __init__(self,program,song,stop_first=False,copy_fail=False,copy_fail_first=False,open_fail_first=False,bad_first=False,abort_busy=0,copy_fail_ack=False,retry_changed=False,bad_second=False,**kw):
+    def __init__(self,program,song,stop_first=False,copy_fail=False,copy_fail_first=False,open_fail_first=False,bad_first=False,abort_busy=0,copy_fail_ack=False,retry_changed=False,bad_second=False,open_fail_all=False,flat_count=0,**kw):
         super().__init__(program,song,**kw)
         self.ram[0xc300]=0x60
         self.ram[0xbf98]=0xb3
@@ -15,8 +15,11 @@ class PickerMixin:
         self.stop_first=stop_first
         self.copy_fail_first=copy_fail_first;self.open_fail_first=open_fail_first
         self.abort_busy=abort_busy;self.abort_retries=0
+        self.open_fail_all=open_fail_all;self.flat_count=flat_count
         self.copy_fail_ack=copy_fail_ack;self.retry_changed=retry_changed
         self.files={"ELYSIUM.NTP":song,"LIVININS.NTP":song,"NTP/ALPHA#D50008":song}
+        if flat_count:
+            self.files.update({f"BAD{i:02d}.NTP":song for i in range(flat_count)})
         if bad_first:self.files["ELYSIUM.NTP"]=b"BAD!"+song[4:]
         if bad_second:self.files["LIVININS.NTP"]=b"BAD!"+song[4:]
     def __getitem__(self,a):
@@ -85,6 +88,8 @@ class PickerMixin:
                 self.dir_opens.append(self.folder)
                 self.catalog=([(1,"NTP"),(0,"ELYSIUM.NTP"),(0,"LIVININS.NTP")]
                     if self.folder=="" else [(0,"ALPHA#D50008")] if self.folder=="NTP" else [])
+                if self.flat_count and self.folder=="":
+                    self.catalog=[(0,f"BAD{i:02d}.NTP") for i in range(self.flat_count)]
                 self.path_armed=False;self.dir_index=0
             elif v==0x2b:
                 assert self.path_armed and len(self.path_bytes)==2
@@ -106,7 +111,7 @@ class PickerMixin:
                 self.song=self.files[name];self.path_armed=False
                 if self.retry_changed and len(self.loads)==2:
                     self.song=self.song[:-1]+bytes([self.song[-1]^1])
-                if self.open_fail_first and len(self.loads)==1:
+                if self.open_fail_all or (self.open_fail_first and len(self.loads)==1):
                     self.rc=0xe7;return
                 self.owned=True;self.opened=True;self.scanned=False
                 self.size=len(self.song);self.staged=bytearray(self.song)
@@ -161,6 +166,32 @@ for opts in (dict(open_fail_first=True),dict(bad_first=True,abort_busy=3)):
     assert recovered.mli==[0x40,0x41,0x65],recovered.mli
     assert recovered.acks>0 and recovered.abort_retries==opts.get("abort_busy",0)
 print("PASS jukebox skips open/format failure, retries explicit busy release, then plays next file")
+# R4: FTP/storage pressure may reject every load. Reaching EOF must leave
+# the player in the interactive picker, not automatically restart or hang.
+all_failed=run(["4","D","J","Q"],open_fail_all=True)
+assert all_failed.loads==["ELYSIUM.NTP","LIVININS.NTP"],all_failed.loads
+assert not all_failed.owned and all_failed.handler is None and not all_failed.enabled
+assert "ALL SONGS FAILED" in screens(all_failed)[-1],screens(all_failed)[-1]
+final_failed=run(["4","D","J","Q"],bad_second=True)
+assert final_failed.loads==["ELYSIUM.NTP","LIVININS.NTP"]
+assert "JUKEBOX FINISHED WITH ERRORS" in screens(final_failed)[-1]
+assert not final_failed.owned and final_failed.handler is None
+# Exact page and multi-page exhaustion: all tracks attempted once, then
+# restore a visible page (offset 0 or 12) and honor the user's Q.
+for count in (12,24,25):
+    exhausted=run(["4","J","Q"],flat_count=count,open_fail_all=True)
+    assert exhausted.loads==[f"BAD{i:02d}.NTP" for i in range(count)],exhausted.loads
+    assert "ALL SONGS FAILED" in screens(exhausted)[-1]
+    assert exhausted.seeks[-1]==((count-1)//12)*12,exhausted.seeks
+    assert not exhausted.owned and exhausted.handler is None
+# Only acknowledged F0 may be retried after the bounded cleanup budget.
+# Operator R retries the release, stops the playlist, then Q exits safely.
+recovered=run(["4","D","J","R","Q"],bad_first=True,abort_busy=17)
+assert recovered.loads==["ELYSIUM.NTP"],recovered.loads
+assert recovered.abort_retries==17 and not recovered.owned and not recovered.bound
+assert recovered.handler is None and not recovered.enabled
+assert "STREAM RELEASED. JUKEBOX STOPPED" in screens(recovered)[-1]
+print("PASS M7 A6R4: all failed, final failed, exact page EOF, multi-page EOF and explicit busy-release recovery")
 n=run(["4",0x8d,0x8d,"B","Q"])
 assert n.loads==["NTP/ALPHA#D50008"] and n.dir_opens==["","NTP",""]
 assert not n.host_diag,n.host_diag
