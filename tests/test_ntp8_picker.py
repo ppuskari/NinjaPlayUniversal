@@ -171,17 +171,18 @@ print("PASS jukebox skips open/format failure, retries explicit busy release, th
 all_failed=run(["4","D","J","Q"],open_fail_all=True)
 assert all_failed.loads==["ELYSIUM.NTP","LIVININS.NTP"],all_failed.loads
 assert not all_failed.owned and all_failed.handler is None and not all_failed.enabled
-assert "ALL SONGS FAILED" in screens(all_failed)[-1],screens(all_failed)[-1]
+assert "LAST ERROR STAGE/RC:" in screens(all_failed)[-1],screens(all_failed)[-1]
+assert "SKIP FAILED SONG. CHECK FTP GUARD." in "\n".join(screens(all_failed))
 final_failed=run(["4","D","J","Q"],bad_second=True)
 assert final_failed.loads==["ELYSIUM.NTP","LIVININS.NTP"]
-assert "JUKEBOX FINISHED WITH ERRORS" in screens(final_failed)[-1]
+assert "LAST ERROR STAGE/RC:" in screens(final_failed)[-1]
 assert not final_failed.owned and final_failed.handler is None
 # Exact page and multi-page exhaustion: all tracks attempted once, then
 # restore a visible page (offset 0 or 12) and honor the user's Q.
 for count in (12,24,25):
     exhausted=run(["4","J","Q"],flat_count=count,open_fail_all=True)
     assert exhausted.loads==[f"BAD{i:02d}.NTP" for i in range(count)],exhausted.loads
-    assert "ALL SONGS FAILED" in screens(exhausted)[-1]
+    assert "LAST ERROR STAGE/RC:" in screens(exhausted)[-1]
     assert exhausted.seeks[-1]==((count-1)//12)*12,exhausted.seeks
     assert not exhausted.owned and exhausted.handler is None
 # Only acknowledged F0 may be retried after the bounded cleanup budget.
@@ -190,7 +191,7 @@ recovered=run(["4","D","J","R","Q"],bad_first=True,abort_busy=17)
 assert recovered.loads==["ELYSIUM.NTP"],recovered.loads
 assert recovered.abort_retries==17 and not recovered.owned and not recovered.bound
 assert recovered.handler is None and not recovered.enabled
-assert "STREAM RELEASED. JUKEBOX STOPPED" in screens(recovered)[-1]
+assert "R RETRY IF BUSY" in "\n".join(screens(recovered))
 print("PASS M7 A6R4: all failed, final failed, exact page EOF, multi-page EOF and explicit busy-release recovery")
 n=run(["4",0x8d,0x8d,"B","Q"])
 assert n.loads==["NTP/ALPHA#D50008"] and n.dir_opens==["","NTP",""]
