@@ -3,7 +3,7 @@ import pathlib,sys,zlib
 import test_ntp8_file as base
 from test_ntp8_direct import DirectMemory,DirectAuxMemory
 class PickerMixin:
-    def __init__(self,program,song,stop_first=False,copy_fail=False,copy_fail_first=False,open_fail_first=False,bad_first=False,abort_busy=0,copy_fail_ack=False,retry_changed=False,bad_second=False,open_fail_all=False,flat_count=0,**kw):
+    def __init__(self,program,song,stop_first=False,copy_fail=False,copy_fail_first=False,open_fail_first=False,bad_first=False,abort_busy=0,copy_fail_ack=False,retry_changed=False,bad_second=False,open_fail_all=False,flat_count=0,copy_fail_loads=0,**kw):
         super().__init__(program,song,**kw)
         self.ram[0xc300]=0x60
         self.ram[0xbf98]=0xb3
@@ -14,6 +14,7 @@ class PickerMixin:
         self.host_diag=[];self.host_hw=[]
         self.stop_first=stop_first
         self.copy_fail_first=copy_fail_first;self.open_fail_first=open_fail_first
+        self.copy_fail_loads=copy_fail_loads
         self.abort_busy=abort_busy;self.abort_retries=0
         self.open_fail_all=open_fail_all;self.flat_count=flat_count
         self.copy_fail_ack=copy_fail_ack;self.retry_changed=retry_changed
@@ -75,7 +76,7 @@ class PickerMixin:
                 self.path_armed=False
             elif v==0x48:
                 off,length,dest=self.copy_pending
-                if self.copy_fail or (self.copy_fail_first and len(self.loads)==1):self.rc=0xf2
+                if self.copy_fail or len(self.loads)<=self.copy_fail_loads or (self.copy_fail_first and len(self.loads)==1):self.rc=0xf2
                 else:
                     self.wave[dest:dest+length]=self.staged[off:off+length];self.rc=0x54
                 self.copy_pending=None
@@ -239,7 +240,7 @@ if song[6]==3:
     assert copied.phases==[10,11,12,1,2,3]
     failed=run(["M","4","D",0x8d,"Q"],copy_fail=True)
     assert not failed.owned and not failed.bound and not failed.enabled and not failed.acks
-    assert failed.loads==["ELYSIUM.NTP"]*2 and len(failed.host_diag)==2,failed.loads
+    assert failed.loads==["ELYSIUM.NTP"]*6 and len(failed.host_diag)==6,failed.loads
     assert failed.copy_checks and not failed.descriptors
     assert failed.host_diag and failed.host_diag[0][0]==7 and failed.host_diag[0][2:]==(0x48,0xf2),failed.host_diag
     assert failed.host_hw and len(failed.host_hw[0])==4,failed.host_hw
@@ -254,7 +255,15 @@ if song[6]==3:
     changed=run(["M","4","D",0x8d,"Q"],copy_fail_first=True,retry_changed=True)
     assert changed.loads==["ELYSIUM.NTP"]*2 and len(changed.copy_checks)==1 and not changed.owned and not changed.bound and not changed.acks
     assert changed.mli==[0x40,0x41,0x65],changed.mli
-    print("PASS M7 A4R1: exactly one full restage, persistent failure stop, ambiguous ACK no retry, changed source refusal, clean jukebox continuation")
+    fifth=run(["M","4","D",0x8d,"Q"],copy_fail_loads=5)
+    assert fifth.loads==["ELYSIUM.NTP"]*6 and fifth.acks>0,fifth.loads
+    assert not fifth.owned and not fifth.bound and fifth.handler is None
+    assert len(fifth.host_diag)==5,fifth.host_diag
+    # Exhaust first song's budget; second song gets a fresh counter.
+    skipped=run(["M","4","D","J","Q"],copy_fail_loads=6)
+    assert skipped.loads==["ELYSIUM.NTP"]*6+["LIVININS.NTP"],skipped.loads
+    assert skipped.acks>0 and not skipped.owned and not skipped.bound and skipped.handler is None
+    print("PASS A6R4: five full restages, sixth attempt success or clean skip, ambiguous ACK no retry, changed source refusal")
     print("PASS A4 opt-in MCU resident copy and abort before timer on failed verification")
 print("PASS M6D A3 MCU predicates, exact 24-bit loop extent and malformed sample refusal before DOC write")
 print("PASS M6D A2 picker: immediate play, two consecutive leases/timer restores, folder navigation, sequential jukebox, ESC cancels, refused bind/short read/busy timer, explicit stale override")
