@@ -1114,6 +1114,15 @@ juke_return:
     jmp browser_resume
 quit:
     jsr stream_cleanup
+    lda stream_owned
+    beq :+
+    ; Never leave the executable while the MCU owns a stream lease.
+    lda cleanup_busy
+    beq quit_unsafe
+    jmp song_release_busy
+quit_unsafe:
+    jmp reset_required
+:
     jsr release_memory
     lda mailbox_valid
     beq :+
@@ -5421,6 +5430,9 @@ stream_cleanup:
     bcs ss_clean_fail
     cmp #0
     bne ss_clean_fail
+    ; Confirmed unbind: an explicit BUSY retry must not repeat it.
+    lda #0
+    sta direct_bind_attempted
 direct_abort:
     ; R6A may acknowledge BUSY while its deferred close is pending.
     ; Retry only explicit F0, never an ambiguous ACK or a hard error.
