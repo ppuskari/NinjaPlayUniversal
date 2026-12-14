@@ -1,0 +1,36 @@
+name: A6R4 NMOS player build
+on:
+  push:
+    branches: ['petar/m7-ntp-jukebox-recovery-a6r4']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: sudo apt-get update && sudo apt-get install -y cc65
+      - run: python -m pip install py65
+      - run: python players/ntp8-6502/build.py --out build-direct
+      - uses: actions/upload-artifact@v4
+        with:
+          name: A6R4-NTP8-SYSTEM
+          path: |
+            build-direct/NTP8.SYSTEM
+            build-direct/player.map
+            build-direct/song.ntp
+      - run: python tests/test_ntp8_picker.py build-direct/NTP8.SYSTEM build-direct/song.ntp
+      - name: Publish verified executable on isolated branch
+        if: github.event_name == 'push'
+        run: |
+          mkdir -p dist/a6r4
+          cp build-direct/NTP8.SYSTEM dist/a6r4/NTP8.SYSTEM
+          sha256sum dist/a6r4/NTP8.SYSTEM > dist/a6r4/SHA256SUMS
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f dist/a6r4/NTP8.SYSTEM dist/a6r4/SHA256SUMS
+          if ! git diff --cached --quiet; then git commit -m "Publish tested A6R4 NMOS player [skip ci]" && git push origin HEAD:petar/m7-ntp-jukebox-recovery-a6r4; fi
