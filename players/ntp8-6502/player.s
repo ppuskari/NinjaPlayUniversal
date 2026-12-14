@@ -1066,8 +1066,7 @@ song_unsafe:
     beq no_copy_retry
     ; Retry a complete load only after clean halt, timer deallocation,
     ; unbind and abort. Never retry an ambiguous command or partial copy.
-    lda #1
-    sta copy_retry_used
+    inc copy_retry_used
     ldx #3
 save_retry_crc:
     lda stream_crc,x
@@ -3860,7 +3859,8 @@ copy_poll:
     cmp #$f2
     bne copy_not_verify
     lda copy_retry_used
-    bne copy_bad
+    cmp #5
+    bcs copy_bad
     lda #1
     sta copy_retry_pending
     bne copy_bad
@@ -5677,7 +5677,7 @@ copy_retry_pending: .byte 0
 copy_retry_used: .byte 0
 copy_retry_crc: .res 4,0
 copy_retry_size: .res 3,0
-copy_retry_msg: .byte "COPY VERIFY FAILED. RESTAGING ONCE.",13,0
+copy_retry_msg: .byte "COPY VERIFY FAILED. RESTAGING.",13,0
 copy_changed_msg: .byte "RETRY SOURCE CHANGED. STOPPED.",13,0
 juke_skip_msg: .byte "SKIP FAILED SONG. CHECK FTP GUARD.",13,0
 picker_required: .byte "CHECK MEDIA SLOT / MCU.",13,0
