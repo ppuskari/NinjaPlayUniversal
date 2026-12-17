@@ -1513,17 +1513,17 @@ copy_display: .byte "N"
 stale_display: .byte "N"
     .byte " CACHE="
 cache_display: .byte "D"
-    .byte " (A=AUX B=DEMAND D=DISK)",13,"DOC REPLACED ON PLAY",13,"RETURN=CONTINUE Q/ESC=QUIT",13,0
+    .byte " (A=AUX B=DEMAND D=DISK)",13,"DOC REPLACED",13,"RETURN=CONTINUE Q/ESC=QUIT",13,0
 sound_prompt: .byte "DOC/MB SLOT 1-7: ",0
 same_slot_msg: .byte "SLOTS MUST DIFFER.",13,0
 mailbox_missing_msg: .byte "MEDIA SLOT NOT ACTIVE.",13,0
 stale_allowed: .byte 0
 busy_msg: .byte "T1 BUSY. CHECK MB IOSEL.",13,0
-stale_msg: .byte "T1 OVERRIDE: NO OTHER TIMER USER.",13,0
+stale_msg: .byte "T1 OVERRIDE: TIMER FREE ONLY.",13,0
 cleanup_msg: .byte "T1 CLEANUP TIMEOUT; IRQ OFF.",13,0
 alloc_msg: .byte "IRQ ALLOC FAILED.",13,0
-timeout_msg: .byte "VIA TIMEOUT. CHECK SHARED/IOSEL.",13,0
-dealloc_failed_msg: .byte "IRQ DEALLOC FAILED. RESET REQUIRED.",13,0
+timeout_msg: .byte "VIA TIMEOUT: SHARED/IOSEL.",13,0
+dealloc_failed_msg: .byte "IRQ DEALLOC FAIL. RESET REQUIRED.",13,0
 playing_msg: .byte "PLAYING. ESC/S STOP, N NEXT (JUKE).",13,0
 missing: .byte "NO DOC V1 MIRROR IN SHARED MODE.",13,0
 bad_read: .byte "DOC E1 READBACK FAILED.",13,0
@@ -2502,7 +2502,7 @@ tr_vol: .res 8,0
 tr_per_lo: .res 8,0
 tr_per_hi: .res 8,0
 arp_base: .res 8,0
-effect_error: .byte "ARPEGGIO NOTE OUT OF RANGE.",13,0
+effect_error: .byte "ARPEGGIO OUT OF RANGE.",13,0
 ; Place cold/optional effects in otherwise unused lookup-table padding.
 .macro A6_PADDING_CODE
 
@@ -3551,7 +3551,7 @@ direct_verify: .byte 0
 transport_wait: .byte 0
 verified_msg: .byte "DOC READBACK PASS.",13,0
 legacy_msg: .byte "LEGACY DOC: NO VERIFY.",13,0
-upload_error_msg: .byte "DOC UPLOAD/VERIFY FAILED.",13,0
+upload_error_msg: .byte "DOC VERIFY FAILED.",13,0
 
 inst_len_lo: .res 32,0
 inst_len_hi: .res 32,0
@@ -4512,7 +4512,7 @@ cache_shift_hi: .byte 0
 cache_dest_hi: .byte 0
 pattern_file_base: .byte 0,0,0
 cache_tag: .res 16,$ff
-cache_error_msg: .byte "PATTERN CACHE READ FAILED.",13,0
+cache_error_msg: .byte "CACHE READ FAILED.",13,0
 
 ; M6B-AUX A1: explicit ownership of banks 1..ceil(patterns/32).
 ; Each bank uses $4000..$BFFF (32 x 1KiB). Main buffers $6400,$6800.
@@ -4997,7 +4997,7 @@ aux_prefetch_enabled:.byte 0
 aux_warn: .byte 13,"IIE ONLY. BANK ZERO AT ENTRY; NO AUX RAMDISKS.",13,"BANKS 1-8 MAY BE OVERWRITTEN. Y TO ENABLE: ",0
 aux_ok_msg: .byte 13,"AUX ON.",13,0
 aux_disk_msg: .byte 13,"DISK CACHE.",13,0
-aux_failed_msg: .byte "AUX BANK PROBE FAILED; USE DISK MODE.",13,0
+aux_failed_msg: .byte "AUX PROBE FAIL; USE DISK.",13,0
 aux_load_msg: .byte "VERIFYING AUX PATTERNS.",13,0
 aux_requested:.byte 0
 aux_active:.byte 0
@@ -5341,7 +5341,7 @@ retry_identity_bad:
     PRINT copy_changed_msg
     sec
     rts
-direct_stage_msg: .byte "MCU SD VERIFY. ESC ABORTS.",13,0
+direct_stage_msg: .byte "MCU SD VERIFY. ESC=ABORT.",13,0
 direct_bind_attempted: .byte 0
 cleanup_tries: .byte 0
 cleanup_busy: .byte 0
@@ -5607,7 +5607,7 @@ stream_fault: .byte 0
 stream_crc: .res 4,0
 stream_instrument: .byte 0
 ss_seq: .byte 0
-stream_error_msg: .byte "STREAM STAGE/BIND FAILED.",13,0
+stream_error_msg: .byte "STAGE/BIND FAILED.",13,0
 ss_last_cmd: .byte 0
 ss_report: .byte 0,0,0,0,0,0
 ss_diag_msg: .byte "CMD/FLAGS/SEQ/ACK/RC/CAP: ",0
