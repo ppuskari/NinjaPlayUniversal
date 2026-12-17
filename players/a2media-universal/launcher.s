@@ -140,13 +140,13 @@ key_loop:
     and #$0f
     sta mode
     cmp #2
-    beq launch
+    jeq launch
     lda display
     cmp #2
     jeq need80
     lda mode
     cmp #1
-    bne launch
+    jne launch
     lda media
     cmp doc
     jeq same_slot
