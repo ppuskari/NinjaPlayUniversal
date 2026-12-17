@@ -5624,7 +5624,7 @@ format_failure_report:
     jsr $fdda
     lda #$8d
     jmp COUT
-stream_release_msg: .byte "RELEASE FAIL. R IF BUSY; ELSE RESET.",13,0
+stream_release_msg: .byte "RELEASE FAILED. R RETRY IF BUSY; ELSE RESET.",13,0
 stream_ready_msg: .byte "DOC STREAM READY.",13,0
 
 ; Shared print routine saves hundreds of bytes versus per-call inline loops.
