@@ -125,7 +125,7 @@ p=pathlib.Path(sys.argv[1]).read_bytes()
 song=pathlib.Path(sys.argv[2]).read_bytes()
 def run(keys,**kw):
     return base.run(p,song,direct=True,keys=tuple(ord(k)|128 if isinstance(k,str) else k for k in keys),**kw)
-m=run(["4","D",0x8d,0x8d,"Q"])
+m=run(["S","4",0x8d,"D",0x8d,0x8d,"Q"])
 assert m.loads==["ELYSIUM.NTP"]*2,m.loads
 assert m.mli==[0x40,0x41,0x40,0x41,0x65],m.mli
 assert not m.owned and not m.bound and not m.enabled and m.handler is None
@@ -145,7 +145,7 @@ def screens(m):
 import re
 def stats(screen):
     return re.findall(r"LAST TICK PEAK/LATE/SAT/MISS: ([0-9A-F]{2} [0-9A-F]{4} [0-9A-F]{2} [0-9A-F]{4})",screen)
-persist=run(["4","D",0x8d,"D",0x8d,"U","Q"],bad_second=True)
+persist=run(["S","4",0x8d,"D",0x8d,"D",0x8d,"U","Q"],bad_second=True)
 assert persist.loads==["ELYSIUM.NTP","LIVININS.NTP"],persist.loads
 visible=screens(persist)
 seen=[v for screen in visible for v in stats(screen)]
@@ -155,13 +155,13 @@ print("PASS M7 A4R2: last tick summary survives screen clear, navigation and nex
 assert m.phases==[10,11,12,1,2,3]*2,m.phases
 assert m.wave_checks and len(m.wave_checks)%2==0
 assert m.wave_checks[:len(m.wave_checks)//2]==m.wave_checks[len(m.wave_checks)//2:]
-j=run(["4","D","J","Q"])
+j=run(["S","4",0x8d,"D","J","Q"])
 assert j.loads==["ELYSIUM.NTP","LIVININS.NTP"],j.loads
 assert j.mli==m.mli and j.descriptors==m.descriptors and j.acks==m.acks
-s=run(["4","D","J","Q"],stop_first=True)
+s=run(["S","4",0x8d,"D","J","Q"],stop_first=True)
 assert s.loads==["ELYSIUM.NTP"] and not s.owned
 for opts in (dict(open_fail_first=True),dict(bad_first=True,abort_busy=3)):
-    recovered=run(["4","D","J","Q"],**opts)
+    recovered=run(["S","4",0x8d,"D","J","Q"],**opts)
     assert recovered.loads==["ELYSIUM.NTP","LIVININS.NTP"],recovered.loads
     assert not recovered.owned and not recovered.bound and recovered.handler is None
     assert recovered.mli==[0x40,0x41,0x65],recovered.mli
@@ -169,43 +169,43 @@ for opts in (dict(open_fail_first=True),dict(bad_first=True,abort_busy=3)):
 print("PASS jukebox skips open/format failure, retries explicit busy release, then plays next file")
 # R4: FTP/storage pressure may reject every load. Reaching EOF must leave
 # the player in the interactive picker, not automatically restart or hang.
-all_failed=run(["4","D","J","Q"],open_fail_all=True)
+all_failed=run(["S","4",0x8d,"D","J","Q"],open_fail_all=True)
 assert all_failed.loads==["ELYSIUM.NTP","LIVININS.NTP"],all_failed.loads
 assert not all_failed.owned and all_failed.handler is None and not all_failed.enabled
 assert "LAST ERROR STAGE/RC:" in screens(all_failed)[-1],screens(all_failed)[-1]
 assert "SKIP FAILED SONG. CHECK FTP GUARD." in "\n".join(screens(all_failed))
-final_failed=run(["4","D","J","Q"],bad_second=True)
+final_failed=run(["S","4",0x8d,"D","J","Q"],bad_second=True)
 assert final_failed.loads==["ELYSIUM.NTP","LIVININS.NTP"]
 assert "LAST ERROR STAGE/RC:" in screens(final_failed)[-1]
 assert not final_failed.owned and final_failed.handler is None
 # Exact page and multi-page exhaustion: all tracks attempted once, then
 # restore a visible page (offset 0 or 12) and honor the user's Q.
 for count in (12,24,25):
-    exhausted=run(["4","J","Q"],flat_count=count,open_fail_all=True)
+    exhausted=run(["S","4",0x8d,"J","Q"],flat_count=count,open_fail_all=True)
     assert exhausted.loads==[f"BAD{i:02d}.NTP" for i in range(count)],exhausted.loads
     assert "LAST ERROR STAGE/RC:" in screens(exhausted)[-1]
     assert exhausted.seeks[-1]==((count-1)//12)*12,exhausted.seeks
     assert not exhausted.owned and exhausted.handler is None
 # Only acknowledged F0 may be retried after the bounded cleanup budget.
 # Operator R retries the release, stops the playlist, then Q exits safely.
-recovered=run(["4","D","J","R","Q"],bad_first=True,abort_busy=17)
+recovered=run(["S","4",0x8d,"D","J","R","Q"],bad_first=True,abort_busy=17)
 assert recovered.loads==["ELYSIUM.NTP"],recovered.loads
 assert recovered.abort_retries==17 and not recovered.owned and not recovered.bound
 assert recovered.handler is None and not recovered.enabled
 assert "R RETRY IF BUSY" in "\n".join(screens(recovered))
 print("PASS M7 A6R4: all failed, final failed, exact page EOF, multi-page EOF and explicit busy-release recovery")
-n=run(["4",0x8d,0x8d,"B","Q"])
+n=run(["S","4",0x8d,0x8d,0x8d,"B","Q"])
 assert n.loads==["NTP/ALPHA#D50008"] and n.dir_opens==["","NTP",""]
 assert not n.host_diag,n.host_diag
-b=run(["4","D",0x8d,"Q"],bind_fail=True)
+b=run(["S","4",0x8d,"D",0x8d,"Q"],bind_fail=True)
 assert not b.owned and not b.writes and not b.vwrites
-x=run(["4","D",0x8d,"Q"],bad_reply=True)
+x=run(["S","4",0x8d,"D",0x8d,"Q"],bad_reply=True)
 assert not x.owned and not x.writes and not x.vwrites
-busy=run(["4","D",0x8d,"Q"],left_busy=True,right_busy=True)
+busy=run(["S","4",0x8d,"D",0x8d,"Q"],left_busy=True,right_busy=True)
 assert not busy.owned and not busy.writes and not busy.vwrites
-stale=run(["4","D",0x8d,"Q"],stale=True)
+stale=run(["S","4",0x8d,"D",0x8d,"Q"],stale=True)
 assert not stale.writes and not stale.vwrites and not stale.owned
-t=run(["T","4","D",0x8d,"Q"],stale=True)
+t=run(["T","S","4",0x8d,"D",0x8d,"Q"],stale=True)
 assert t.acks>0 and not t.owned
 # Mutate loop content while preserving a valid source CRC in the model.
 start=9+1+12+15*song[6]+1+1024
@@ -213,7 +213,7 @@ length=int.from_bytes(song[23:26],'little')
 second=start+length
 assert (second,280,1) in m.wave_checks,m.wave_checks
 corrupt=bytearray(song);corrupt[second+20]=0
-bad=base.run(p,bytes(corrupt),direct=True,keys=(0xb4,0xc4,0x8d,0xd1))
+bad=base.run(p,bytes(corrupt),direct=True,keys=(0xd3,0xb4,0x8d,0xc4,0x8d,0xd1))
 assert not bad.writes and not bad.vwrites and not bad.owned and not bad.bound
 assert bad.phases==[10,11,12,1],bad.phases
 # Exercise raw MOD panning, then documented discrete NTP channels.
@@ -227,40 +227,40 @@ def pan_song(raw):
     data[pattern+16+6:pattern+16+8]=bytes((8,128 if raw else 1))
     return bytes(data)
 for raw in (True,False):
-    pan=base.run(p,pan_song(raw),direct=True,keys=(0xb4,0xc4,0x8d,0xd1))
+    pan=base.run(p,pan_song(raw),direct=True,keys=(0xd3,0xb4,0x8d,0xc4,0x8d,0xd1))
     starts=[v for r,v in pan.events if r==0xa3 and not v&1]
     assert pan.acks>0 and not pan.owned and len(starts)==2,starts
     assert starts[0]&16 and not starts[1]&16,starts
     assert pan.descriptors==m.descriptors[:len(pan.descriptors)]
 print("PASS A4 8xx parser, persistent note-trigger panning and phase submarkers")
 if song[6]==3:
-    copied=run(["M","4","D",0x8d,"Q"])
+    copied=run(["M","S","4",0x8d,"D",0x8d,"Q"])
     assert copied.copy_checks==[(len(song)-256,256,1024)],copied.copy_checks
     assert copied.wave==m.wave and copied.descriptors==m.descriptors[:len(copied.descriptors)]
     assert copied.phases==[10,11,12,1,2,3]
-    failed=run(["M","4","D",0x8d,"Q"],copy_fail=True)
+    failed=run(["M","S","4",0x8d,"D",0x8d,"Q"],copy_fail=True)
     assert not failed.owned and not failed.bound and not failed.enabled and not failed.acks
     assert failed.loads==["ELYSIUM.NTP"]*6 and len(failed.host_diag)==6,failed.loads
     assert failed.copy_checks and not failed.descriptors
     assert failed.host_diag and failed.host_diag[0][0]==7 and failed.host_diag[0][2:]==(0x48,0xf2),failed.host_diag
     assert failed.host_hw and len(failed.host_hw[0])==4,failed.host_hw
     assert not copied.host_diag,copied.host_diag
-    recovered=run(["M","4","D","J","Q"],copy_fail_first=True,abort_busy=3)
+    recovered=run(["M","S","4",0x8d,"D","J","Q"],copy_fail_first=True,abort_busy=3)
     assert recovered.loads==["ELYSIUM.NTP","ELYSIUM.NTP","LIVININS.NTP"],recovered.loads
     assert not recovered.owned and not recovered.bound and recovered.handler is None
     assert recovered.host_diag[0][0]==7 and recovered.host_diag[0][2:]==(0x48,0xf2)
     assert recovered.abort_retries==3 and recovered.acks>0
-    ambiguous=run(["M","4","D",0x8d,"Q"],copy_fail=True,copy_fail_ack=True)
+    ambiguous=run(["M","S","4",0x8d,"D",0x8d,"Q"],copy_fail=True,copy_fail_ack=True)
     assert ambiguous.loads==["ELYSIUM.NTP"] and not ambiguous.owned and not ambiguous.bound and not ambiguous.acks
-    changed=run(["M","4","D",0x8d,"Q"],copy_fail_first=True,retry_changed=True)
+    changed=run(["M","S","4",0x8d,"D",0x8d,"Q"],copy_fail_first=True,retry_changed=True)
     assert changed.loads==["ELYSIUM.NTP"]*2 and len(changed.copy_checks)==1 and not changed.owned and not changed.bound and not changed.acks
     assert changed.mli==[0x40,0x41,0x65],changed.mli
-    fifth=run(["M","4","D",0x8d,"Q"],copy_fail_loads=5)
+    fifth=run(["M","S","4",0x8d,"D",0x8d,"Q"],copy_fail_loads=5)
     assert fifth.loads==["ELYSIUM.NTP"]*6 and fifth.acks>0,fifth.loads
     assert not fifth.owned and not fifth.bound and fifth.handler is None
     assert len(fifth.host_diag)==5,fifth.host_diag
     # Exhaust first song's budget; second song gets a fresh counter.
-    skipped=run(["M","4","D","J","Q"],copy_fail_loads=6)
+    skipped=run(["M","S","4",0x8d,"D","J","Q"],copy_fail_loads=6)
     assert skipped.loads==["ELYSIUM.NTP"]*6+["LIVININS.NTP"],skipped.loads
     assert skipped.acks>0 and not skipped.owned and not skipped.bound and skipped.handler is None
     print("PASS A6R4: five full restages, sixth attempt success or clean skip, ambiguous ACK no retry, changed source refusal")
@@ -297,7 +297,7 @@ def eight_fixture(version=2, patterns=2):
 
 if song[6]==3:
     for version in (0,1,2):
-        eight=base.run(p,eight_fixture(version),direct=True,keys=(0xcd,0xb4,0xc4,0x8d,0xd1))
+        eight=base.run(p,eight_fixture(version),direct=True,keys=(0xcd,0xd3,0xb4,0x8d,0xc4,0x8d,0xd1))
         assert eight.mli==[0x40,0x41,0x65],eight.mli
         assert not eight.owned and not eight.bound and eight.handler is None
         assert eight.copy_checks and eight.copy_checks[0][1:]==(256,1024),eight.copy_checks
@@ -310,33 +310,33 @@ if song[6]==3:
     import importlib.util
     spec=importlib.util.spec_from_file_location("m7_fixture",pathlib.Path(__file__).resolve().parents[1]/"players/ntp8-6502/make_stream_fixture.py")
     gen=importlib.util.module_from_spec(spec);spec.loader.exec_module(gen)
-    hybrid=base.run(p,gen.eight_a2_fixture(),direct=True,keys=(0xcd,0xb4,0xc4,0x8d,0xd1))
+    hybrid=base.run(p,gen.eight_a2_fixture(),direct=True,keys=(0xcd,0xd3,0xb4,0x8d,0xc4,0x8d,0xd1))
     assert hybrid.mli==[0x40,0x41,0x65],hybrid.mli
     assert {d[0] for d in hybrid.descriptors}==set(range(4)),hybrid.descriptors
     starts={r-0xa0 for r,v in hybrid.events if 0xa0<=r<0xc0 and not v&1}
     assert {1,3,5,7,8,10,12,14}<=starts,starts
     assert not hybrid.owned and not hybrid.bound and not hybrid.host_diag
     assert not any(r==0xe7 and v>=4 for r,v in hybrid.events)
-    cached=base.run(p,gen.eight_a2_fixture(12,False),direct=True,keys=(0xcd,0xb4,0xc4,0x8d,0xd1))
+    cached=base.run(p,gen.eight_a2_fixture(12,False),direct=True,keys=(0xcd,0xd3,0xb4,0x8d,0xc4,0x8d,0xd1))
     assert cached.mli==[0x40,0x41,0x65],cached.mli
     starts=[r-0xa0 for r,v in cached.events if 0xa0<=r<0xc0 and not v&1]
     assert starts.count(14)==13,starts
     assert not cached.owned and not cached.bound and not cached.host_diag
     for invalid in (gen.eight_a2_fixture(bad_high=True),):
-        rejected=base.run(p,invalid,direct=True,keys=(0xb4,0xc4,0x8d,0xd1))
+        rejected=base.run(p,invalid,direct=True,keys=(0xd3,0xb4,0x8d,0xc4,0x8d,0xd1))
         assert not rejected.writes and not rejected.vwrites and not rejected.owned
     print("PASS M7 A2: eight-track hybrid, 12-pattern cache + revisit, no high descriptor alias, safe reject")
 
-    full=base.run(p,gen.eight_a2_fixture(all_stream=True),direct=True,wide_stream=True,keys=(0xcd,0xb4,0xc4,0x8d,0xd1))
+    full=base.run(p,gen.eight_a2_fixture(all_stream=True),direct=True,wide_stream=True,keys=(0xcd,0xd3,0xb4,0x8d,0xc4,0x8d,0xd1))
     assert full.mli==[0x40,0x41,0x65],full.mli
     assert {d[0] for d in full.descriptors}==set(range(8)),full.descriptors
     starts={r-0xa0 for r,v in full.events if 0xa0<=r<0xc0 and not v&1}
     assert set(range(1,16,2))<=starts,starts
     assert not full.owned and not full.bound and not full.enabled and not full.host_diag
-    old=base.run(p,gen.eight_a2_fixture(all_stream=True),direct=True,keys=(0xb4,0xc4,0x8d,0xd1))
+    old=base.run(p,gen.eight_a2_fixture(all_stream=True),direct=True,keys=(0xd3,0xb4,0x8d,0xc4,0x8d,0xd1))
     assert not old.writes and not old.vwrites and not old.owned
     # Exercise upper descriptor clearing for mixed resident/streamed voices.
-    mixed=base.run(p,gen.eight_a2_fixture(bad_high=True),direct=True,wide_stream=True,keys=(0xcd,0xb4,0xc4,0x8d,0xd1))
+    mixed=base.run(p,gen.eight_a2_fixture(bad_high=True),direct=True,wide_stream=True,keys=(0xcd,0xd3,0xb4,0x8d,0xc4,0x8d,0xd1))
     assert {0,1,2,3,7}=={d[0] for d in mixed.descriptors},mixed.descriptors
     assert not mixed.owned and not mixed.bound and not mixed.host_diag
     print("PASS M7 A3: all eight native stream descriptors and legacy refusal")
@@ -345,14 +345,14 @@ if song[6]==3:
     # must be sequenced in all 12 patterns plus the revisit of pattern 0.
     for all_stream in (False,True):
         long_song=gen.eight_a2_fixture(12,True,all_stream=all_stream)
-        long=base.run(p,long_song,direct=True,wide_stream=True,allow_live_read=True,keys=(0xcd,0xb4,0xc4,0x8d,0xd1))
+        long=base.run(p,long_song,direct=True,wide_stream=True,allow_live_read=True,keys=(0xcd,0xd3,0xb4,0x8d,0xc4,0x8d,0xd1))
         assert long.mli==[0x40,0x41,0x65],long.mli
         assert set(d[0] for d in long.descriptors)==set(range(8 if all_stream else 4)),long.descriptors
         assert len(long.live_source_reads)>=16,long.live_source_reads
         assert sum(d[0]==0 for d in long.descriptors)==13,long.descriptors
         assert not long.owned and not long.bound and not long.enabled and not long.host_diag
         assert long.handler is None
-    fault=base.run(p,long_song,direct=True,wide_stream=True,allow_live_read=True,live_read_fail=True,keys=(0xcd,0xb4,0xc4,0x8d,0xd1))
+    fault=base.run(p,long_song,direct=True,wide_stream=True,allow_live_read=True,live_read_fail=True,keys=(0xcd,0xd3,0xb4,0x8d,0xc4,0x8d,0xd1))
     assert fault.live_source_reads and not fault.owned and not fault.bound and not fault.enabled and fault.handler is None
     # After abort the browser legitimately reopens its catalog. Verify
     # ordered unbind/abort immediately after the failing read diagnostics.
@@ -360,14 +360,14 @@ if song[6]==3:
     assert fault.commands[i:i+2]==[0x3b,0x34] and fault.commands[i-3:i]==[0x3f,0x4a,0x4b],fault.commands
     assert fault.host_diag and fault.host_hw
     # Old FPGA still refuses upper streamed tracks, even in cached score.
-    old=base.run(p,long_song,direct=True,keys=(0xb4,0xc4,0x8d,0xd1))
+    old=base.run(p,long_song,direct=True,keys=(0xd3,0xb4,0x8d,0xc4,0x8d,0xd1))
     assert not old.writes and not old.vwrites and not old.owned
     print("PASS M7 A4: cached hybrid/full streams, live reads under lease, revisit, fail-closed on refill error")
 
     # A5: actual program handles modulo-eight collisions without replacing
     # the playing pattern; unique 9xx offsets verify order and cache identity.
     predictable=gen.eight_prefetch_fixture()
-    pref=base.run(p,predictable,direct=True,wide_stream=True,allow_live_read=True,live_read_delay=3072,keys=(0xcd,0xb4,0xc4,0x8d,0xd1))
+    pref=base.run(p,predictable,direct=True,wide_stream=True,allow_live_read=True,live_read_delay=3072,keys=(0xcd,0xd3,0xb4,0x8d,0xc4,0x8d,0xd1))
     expected_orders=(0,8,1,9,2,10,3,11,4,5,6,7,0)
     start=10+24+45+len(expected_orders)+12*2048
     assert [d[1] for d in pref.descriptors if d[0]==0]==[start+256*(n+1) for n in expected_orders],pref.descriptors
@@ -379,7 +379,7 @@ if song[6]==3:
     assert pref.idle_reads, "no actual in-play reads"
     # An acknowledged failure during a speculative fill must halt, release
     # timer and lease, and never publish/use the partial pattern.
-    badpf=base.run(p,predictable,direct=True,wide_stream=True,allow_live_read=True,idle_read_fail=True,keys=(0xcd,0xb4,0xc4,0x8d,0xd1))
+    badpf=base.run(p,predictable,direct=True,wide_stream=True,allow_live_read=True,idle_read_fail=True,keys=(0xcd,0xd3,0xb4,0x8d,0xc4,0x8d,0xd1))
     assert badpf.idle_reads and badpf.acks>0 and len(badpf.descriptors)==8
     assert badpf.host_diag and badpf.host_hw and not badpf.owned and not badpf.enabled and not badpf.bound and badpf.handler is None
     # A late Bxx replaces the predicted next-order target. Use a unique
@@ -388,7 +388,7 @@ if song[6]==3:
     patbase=10+24+45+len(expected_orders)
     jump[patbase+7*32+7*4:patbase+7*32+7*4+4]=bytes((0,0,11,3))
     jump[10+24+45+len(expected_orders)-1]=7
-    jumped=base.run(p,bytes(jump),direct=True,wide_stream=True,allow_live_read=True,keys=(0xcd,0xb4,0xc4,0x8d,0xd1))
+    jumped=base.run(p,bytes(jump),direct=True,wide_stream=True,allow_live_read=True,keys=(0xcd,0xd3,0xb4,0x8d,0xc4,0x8d,0xd1))
     jump_orders=(0,)+expected_orders[3:-1]+(7,)
     assert [d[1] for d in jumped.descriptors if d[0]==0]==[start+256*(n+1) for n in jump_orders],jumped.descriptors
     assert not jumped.host_diag and not jumped.owned and jumped.handler is None
@@ -412,7 +412,7 @@ if song[6]==3:
     sine=[0,11,15,11,0]
     for streamed in (False,True):
         data=gen.eight_effect_fixture(streamed)
-        fx=base.run(p,data,direct=True,wide_stream=True,keys=(0xcd,0xb4,0xc4,0x8d,0xd1))
+        fx=base.run(p,data,direct=True,wide_stream=True,keys=(0xcd,0xd3,0xb4,0x8d,0xc4,0x8d,0xd1))
         # All tracks are paired. Streamed pitch is emitted to both
         # registers by doc_write_pair; observe the base oscillator.
         for t,deltas in ((0,sq*2),(1,ramp*2),(2,sq+[-15,-15,-15,15,15]),(7,sine*2)):
@@ -434,7 +434,7 @@ if song[6]==3:
         # Unsupported EF still fails closed before the first DOC write.
         bad=bytearray(data);off=10+24+15*bad[6]+1
         bad[off+32+2:off+32+4]=bytes((14,0xff))
-        invalid=base.run(p,bytes(bad),direct=True,wide_stream=True,keys=(0xcd,0xb4,0xc4,0x8d,0xd1))
+        invalid=base.run(p,bytes(bad),direct=True,wide_stream=True,keys=(0xcd,0xd3,0xb4,0x8d,0xc4,0x8d,0xd1))
         assert not invalid.writes and not invalid.vwrites and not invalid.owned
     print("PASS M7 A6: E3 tuned glissando preserves slide accumulator; E4/E7 square/ramp, phase memory, sine and EF refusal")
 
@@ -468,22 +468,44 @@ if song[6]==3:
     base.Memory=RelocatedPicker
     # Exercise every media slot except slot 4 (occupied by the selected DOC).
     for slot in (1,2,3,5,6,7):
-        alt=run(["L",str(slot),"M","4","D",0x8d,"Q"],media_slot=slot,wide_stream=True)
+        alt=run(["L",str(slot),"M","S","4",0x8d,"D",0x8d,"Q"],media_slot=slot,wide_stream=True)
         assert alt.loads==["ELYSIUM.NTP"] and alt.descriptors and alt.acks
         assert alt.copy_checks==copied.copy_checks and alt.descriptors==copied.descriptors
         assert alt.events==copied.events,(slot,len(alt.events),len(copied.events))
         assert not alt.owned and not alt.bound and alt.handler is None
         assert alt.media_accesses and not alt.foreign_reads and not alt.foreign_writes
     # Selection is repeatable before play, no operand keeps the old nibble.
-    repatched=run(["L","7","L","2","M","4","D",0x8d,"Q"],media_slot=2,wide_stream=True)
+    repatched=run(["L","7","L","2","M","S","4",0x8d,"D",0x8d,"Q"],media_slot=2,wide_stream=True)
     assert repatched.descriptors==copied.descriptors and not repatched.foreign_reads
     # Missing/wrong marker, same slot, or Escape before any selection:
     # never issue any mailbox commands or destructively touch DOC.
-    for keys,kw in ((["L","2","4"],{"bad_marker":True}),(["L","4","4"],{}),([0x9b],{})):
+    for keys,kw in ((["L","2","S","4",0x8d,"Q"],{"bad_marker":True}),(["L","4","S","4",0x8d,"Q"],{}),([0x9b],{})):
         denied=run(keys,media_slot=2,**kw)
         assert not denied.commands and not denied.writes and not denied.vwrites
         assert not any(op=="w" for op,_ in denied.media_accesses)
+    # A6R5: every option is independent; only RETURN validates/opens.
+    # Re-edit a slot, cancel numeric prompt, flip both toggles, then quit.
+    edits=run(["S","7","L","2","M","M","T","T","S",0x9b,"S","4","Q"],media_slot=2)
+    assert not edits.commands and not edits.media_accesses and not edits.foreign_reads
+    assert not edits.writes and not edits.vwrites and not edits.loads
+    assert "L MEDIA=2 S DOC=4 M MCU COPY=N" in "\n".join(screens(edits))
+    # Wrong or bare digit must not launch or overwrite another setting.
+    edits=run(["S","8","L","0","4","Q"],media_slot=2)
+    assert not edits.commands and not edits.media_accesses and not edits.foreign_reads
+    # Slot order is arbitrary and changing M twice returns to host upload.
+    host=run(["s","4","m","m","l","2",0x8d,"D",0x8d,"Q"],media_slot=2,wide_stream=True)
+    assert host.loads==["ELYSIUM.NTP"] and not host.copy_checks and host.events==copied.events
+    assert not host.foreign_reads and not host.foreign_writes
+    enabled=run(["S","4","L","2","M",0x8d,"D",0x8d,"Q"],media_slot=2,wide_stream=True)
+    assert enabled.copy_checks==copied.copy_checks and enabled.events==copied.events
+    assert not enabled.foreign_reads and not enabled.foreign_writes
+    # Same-slot validation is recoverable without relaunch or toggling M.
+    corrected=run(["M","L","4",0x8d,"L","2",0x8d,"D",0x8d,"Q"],media_slot=2,wide_stream=True)
+    assert corrected.copy_checks==copied.copy_checks and corrected.events==copied.events
+    assert "SLOTS MUST DIFFER." in "\n".join(screens(corrected))
+    assert not corrected.foreign_reads and not corrected.foreign_writes
     base.Memory=PickerMemory
+    print("PASS A6R5 setup: independent options, lowercase, toggle, cancel, explicit continue, same-slot recovery")
     print("PASS M7 A6R1: six relocated mailbox slots, repatching, strict no-write refusal, exact audio/lease regression")
 
     # A6R2: relocated slot 2, no AUX, sixteen 1KiB cache slots.
@@ -494,7 +516,7 @@ if song[6]==3:
     base.Memory=RelocatedPicker
     def four_run(data,**kw):
         return base.run(p,data,direct=True,media_slot=2,allow_live_read=True,
-                        keys=(0xcc,0xb2,0xcd,0xb4,0xc4,0x8d,0xd1),**kw)
+                        keys=(0xcc,0xb2,0xcd,0xd3,0xb4,0x8d,0xc4,0x8d,0xd1),**kw)
     good=four_run(four,live_read_delay=3072)
     sample_base=10+12+30+len(orders)+20*1024
     assert [d[1] for d in good.descriptors if d[0]==0]==[sample_base+256*(n+1) for n in orders],good.descriptors
@@ -555,7 +577,7 @@ if song[6]==3:
     # sequence, rather than counting pattern IDs or total duration.
     for tracks,patterns in ((4,4),(4,20),(8,4),(8,12)):
         data=looping_fixture(tracks,patterns)
-        once=base.run(p,data,direct=True,wide_stream=True,keys=(0xcd,0xb4,0xc4,0xca,0xd1))
+        once=base.run(p,data,direct=True,wide_stream=True,keys=(0xcd,0xd3,0xb4,0x8d,0xc4,0xca,0xd1))
         assert once.loads==["ELYSIUM.NTP","LIVININS.NTP"],once.loads
         assert freq_trace(once,0)==expected*2,(tracks,patterns,freq_trace(once,0),expected)
         assert once.mli==[0x40,0x41,0x40,0x41,0x65] and not once.host_diag
@@ -581,7 +603,7 @@ if song[6]==3:
             return super().__getitem__(a)
     base.Memory=LoopControl
     for repeat,keycode in ((True,0xd2),(False,0x8d)):
-        keep=base.run(p,looping_fixture(4,4),direct=True,repeat=repeat,keys=(0xcd,0xb4,0xc4,keycode,0xd1))
+        keep=base.run(p,looping_fixture(4,4),direct=True,repeat=repeat,keys=(0xcd,0xd3,0xb4,0x8d,0xc4,keycode,0xd1))
         assert keep.loads==(["ELYSIUM.NTP","LIVININS.NTP"] if repeat else ["ELYSIUM.NTP"]),keep.loads
         assert keep.injected==(2 if repeat else 1)
         assert freq_trace(keep,0)[:len(expected)]==expected

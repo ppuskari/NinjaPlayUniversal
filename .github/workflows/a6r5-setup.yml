@@ -1,0 +1,45 @@
+name: A6R5 NMOS setup and player build
+on:
+  push:
+    branches: ['petar/m7-ntp-setup-a6r5']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: sudo apt-get update && sudo apt-get install -y cc65
+      - run: python -m pip install py65==1.2.0
+      - run: python players/ntp8-6502/build.py --out build-direct
+      - run: python players/ntp8-6502/make_stream_fixture.py build-direct
+      - name: NMOS player and setup regression
+        run: python tests/test_ntp8_picker.py build-direct/NTP8.SYSTEM build-direct/STREAM.MIX.NTP
+      - name: Package verified player
+        run: |
+          mkdir -p dist/a6r5
+          cp build-direct/NTP8.SYSTEM dist/a6r5/NTPDIAG.SYSTEM
+          python tools/update_ntpdiag.py --base disks/M7-EIGHT-A1.PO --system dist/a6r5/NTPDIAG.SYSTEM --out dist/a6r5/M7-A6R5-SETUP.po
+          cd dist/a6r5
+          sha256sum NTPDIAG.SYSTEM M7-A6R5-SETUP.po > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: M7-A6R5-SETUP
+          path: |
+            dist/a6r5/NTPDIAG.SYSTEM
+            dist/a6r5/M7-A6R5-SETUP.po
+            dist/a6r5/SHA256SUMS
+            build-direct/player.map
+          if-no-files-found: error
+      - name: Retain verified player and boot image in isolated branch
+        if: github.event_name == 'push'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f dist/a6r5/NTPDIAG.SYSTEM dist/a6r5/M7-A6R5-SETUP.po dist/a6r5/SHA256SUMS
+          if ! git diff --cached --quiet; then git commit -m "Publish tested A6R5 player and disk [skip ci]" && git push origin HEAD:petar/m7-ntp-setup-a6r5; fi

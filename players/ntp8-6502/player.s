@@ -12,7 +12,6 @@ song = $6e00 ; A5: 512-byte header, eight 2KiB cache slots below $B000
 STAGE = $B000 ; temporary loader buffer, checked free before load; not used during playback
 PATSTAGE = $AC00
 PATCACHE = $7000
-IOBUF = $B000
 .macro PRINT msg
     lda #<msg
     ldx #>msg
@@ -33,113 +32,146 @@ browser_videx:
     lda #$8c
     jsr $c300
 browser_setup:
+setup_show:
     PRINT prompt
 choose:
-    lda KBD
-    bpl choose
-    bit KBDSTRB
-    and #$7f
+    jsr key
+    and #$df
     cmp #$1b
+    beq setup_quit
+    cmp #'Q'
+    beq setup_quit
+    cmp #$0d
     bne :+
-    jmp quit
+    jmp setup_start
 :
-    cmp #'A'
-    beq :+
-    cmp #'a'
-    bne :++
-:
-    jmp aux_choose
-:
-    cmp #'B'
-    beq aux_demand_choose
-    cmp #'b'
-    beq aux_demand_choose
     cmp #'L'
     bne :+
     jmp mailbox_choose
 :
+    cmp #'S'
+    beq sound_choose
     cmp #'M'
-    bne :+
-    lda #1
-    sta mcu_copy
-    PRINT copy_opt_msg
-    jmp choose
-:
+    beq copy_choose
     cmp #'T'
-    bne :+
-    lda #1
+    beq stale_choose
+    cmp #'A'
+    beq aux_choose
+    cmp #'B'
+    beq aux_demand_choose
+    cmp #'D'
+    bne choose
+    lda #0
+    sta aux_requested
+    sta aux_prefetch_enabled
+    lda #'D'
+    bne cache_display_set
+setup_quit:
+    jmp quit
+sound_choose:
+    PRINT sound_prompt
+    jsr setup_slot
+    bcs setup_show
+    sta slot_offset
+    stx sound_display
+    jmp setup_show
+copy_choose:
+    lda mcu_copy
+    eor #1
+    sta mcu_copy
+    lda copy_display
+    eor #$17 ; Y <-> N
+    sta copy_display
+    jmp setup_show
+stale_choose:
+    lda stale_allowed
+    eor #1
     sta stale_allowed
+    beq :+
     PRINT stale_msg
+:
+    lda stale_display
+    eor #$17
+    sta stale_display
+    jmp setup_show
+aux_demand_choose:
+    lda #0
+    beq aux_confirm_mode
+aux_choose:
+    lda #1
+aux_confirm_mode:
+    sta aux_prefetch_enabled
+    jsr aux_consent
+    lda #'D'
+    ldx aux_requested
+    beq cache_display_set
+    lda #'B'
+    ldx aux_prefetch_enabled
+    beq cache_display_set
+    lda #'A'
+cache_display_set:
+    sta cache_display
+    jmp setup_show
+setup_slot:
+    ; A=offset, X=display digit. Invalid/ESC leaves prior selection.
+    jsr key
+    cmp #'1'
+    bcc setup_bad
+    cmp #'8'
+    bcs setup_bad
+    tax
+    and #7
+    asl
+    asl
+    asl
+    asl
+    clc
+    rts
+setup_bad:
+    sec
+    rts
+setup_start:
+    ; Only RETURN reaches here. No reads/writes while editing options.
+    ldx slot_offset
+    cpx mailbox_offset
+    bne :+
+    PRINT same_slot_msg
     jmp choose
 :
-    cmp #'1'
-    bcc choose
-    cmp #'8'
-    bcs choose
-    sec
-    sbc #'0'
-    asl
-    asl
-    asl
-    asl
-    sta slot_offset
-    tax
-    ; Only probe the explicitly selected slot. Never write before signature.
     lda GLU+4,x
     cmp #'D'
-    beq :+
-    jmp no_doc
-:
+    bne no_doc_near
     lda GLU+5,x
     cmp #'O'
-    beq :+
-    jmp no_doc
-:
+    bne no_doc_near
     lda GLU+6,x
     cmp #'C'
-    beq :+
-    jmp no_doc
-:
+    bne no_doc_near
     lda GLU+7,x
     cmp #$11
-    beq :+
-    jmp no_doc
-:
+    bne no_doc_near
     lda GLU+8,x
     cmp #$a3
     beq ready
+no_doc_near:
     jmp no_doc
-aux_demand_choose:
-    lda #0
-    sta aux_prefetch_enabled
-    jmp aux_confirm_mode
-aux_choose:
-    lda #1
-    sta aux_prefetch_enabled
-aux_confirm_mode:
-    jsr aux_consent
-    jmp choose
 ready:
-    lda slot_offset
-    cmp mailbox_offset
-    beq picker_missing
 mbfix0:
     lda SMB
     cmp #'M'
-    bne picker_missing
+    bne mailbox_missing
 mbfix1:
     lda SMB+1
     cmp #'B'
-    bne picker_missing
+    bne mailbox_missing
 mbfix2:
     lda SMB+2
     cmp #1
-    bne picker_missing
+    bne mailbox_missing
 mbfix3:
     lda SMB+15
     cmp #$a5
-    bne picker_missing
-    inc mailbox_valid
+    bne mailbox_missing
     lda #$41
     jsr stream_cmd
     bcs picker_missing
@@ -163,10 +195,14 @@ mbfix3:
     cmp #$59
     bne picker_missing
 :
+    inc mailbox_valid
     jmp browser_open
+mailbox_missing:
+    PRINT mailbox_missing_msg
+    jmp choose
 picker_missing:
     PRINT picker_required
-    jmp quit
+    jmp choose
 play_selected:
     lda #0
     sta copy_retry_used
@@ -414,16 +450,6 @@ all_uploaded:
     inc diag_stage
     lda #3
     jsr phase_marker
-    lda cache_mode
-    beq close_before_play
-    lda aux_active
-    beq keep_open
-close_before_play:
-    jsr close_file
-    bcc :+
-    jmp upload_failed
-:
-keep_open:
     jsr reserve_memory
     lda needs_retarget
     beq assist_ready
@@ -1057,7 +1083,6 @@ release_key:
 song_unsafe:
     jmp reset_required
 :
-    jsr close_file
     jsr release_memory
     lda song_cancelled
     ora cleanup_timeout
@@ -1453,7 +1478,20 @@ playback_started: .byte 0
 timeout: .byte 0
 cleanup_timeout: .byte 0
 allow_stale: .byte 0
-prompt: .byte 13,"NINJAPLAY A6R3",13,"DOC SAMPLES REPLACED ON PLAY",13,"A=AUX B=DEMAND M=COPY T=STALE",13,"L=MEDIA SLOT (DEFAULT 3)",13,"DOC/MB SLOT 1-7: ",0
+prompt: .byte 13,"NTP A6R5 SETUP",13,"L MEDIA="
+media_display: .byte "3"
+    .byte " S DOC="
+sound_display: .byte "4"
+    .byte " M MCU COPY="
+copy_display: .byte "N"
+    .byte 13,"T STALE T1="
+stale_display: .byte "N"
+    .byte " CACHE="
+cache_display: .byte "D"
+    .byte " (A=AUX B=DEMAND D=DISK)",13,"DOC REPLACED ON PLAY",13,"RETURN=CONTINUE Q/ESC=QUIT",13,0
+sound_prompt: .byte "DOC/MB SLOT 1-7: ",0
+same_slot_msg: .byte "SLOTS MUST DIFFER.",13,0
+mailbox_missing_msg: .byte "MEDIA SLOT NOT ACTIVE.",13,0
 stale_allowed: .byte 0
 busy_msg: .byte "NO IDLE-LOOKING T1. CHECK MB IOSEL.",13,0
 stale_msg: .byte "STALE T1 OVERRIDE. NO OTHER TIMER USER.",13,0
@@ -1465,7 +1503,7 @@ playing_msg: .byte "PLAYING. ESC/S STOP, N NEXT (JUKE).",13,0
 missing: .byte "NO DOC V1 MIRROR IN SHARED MODE.",13,0
 bad_read: .byte "DOC E1 READBACK FAILED.",13,0
 done_msg: .byte "DOC STOPPED.",13,0
-slot_offset: .byte 0
+slot_offset: .byte $40
 print_index: .byte 0
 track: .byte 0
 osc: .byte 0
@@ -2591,17 +2629,11 @@ path_ready:
 :
     sty stream_track_limit
     lda #1
-    sta file_open
     ldx #7
 init_pairs:
     sta track_pair,x
     dex
     bpl init_pairs
-    lda file_ref
-    sta eof_ref
-    sta read_ref
-    sta close_ref
-    sta mark_ref
     ; direct_open supplied the verified length and CRC from QUERY.
     ; Read the fixed header, then only instrument/order/pattern data.
     ; File can exceed main memory; sample payload is staged separately.
@@ -2721,7 +2753,6 @@ header_size_ready:
     bcc :+
     lda stream_required
     beq version_format
-    jsr close_file
     PRINT stream_required_msg
     sec
     rts
@@ -2789,7 +2820,6 @@ mark_ready:
     and #4
     bne capability_ok
 capability_missing:
-    jsr close_file
     PRINT retarget_required_msg
     sec
     rts
@@ -2825,18 +2855,8 @@ capability_ok:
 score_invalid:
     jmp close_format
 close_error:
-    sta last_error
-    jsr close_file
-    bcc :+
-    jmp disk_error
-:
-    lda last_error
     jmp disk_error
 close_format:
-    jsr close_file
-    bcc :+
-    jmp disk_error
-:
 format_error:
     PRINT format_msg
     jsr format_failure_report
@@ -2852,19 +2872,6 @@ disk_error:
     jsr $fdda ; PRBYTE in monitor
     lda #$8d
     jsr COUT
-    sec
-    rts
-close_file:
-    ; File is a snapshot in SDRAM. Only stream_cleanup releases it.
-    lda #0
-    sta file_open
-    clc
-    rts
-close_failed:
-    pha
-    lda #$cc
-    sta io_stage
-    pla
     sec
     rts
 check_memory:
@@ -3481,21 +3488,9 @@ last_error: .byte 0
 io_stage: .byte 0
 path: .res 65,0
 ; path is selected by browser
-open_params: .byte 3
-    .word path,IOBUF
-file_ref: .byte 0
-eof_params: .byte 2
-eof_ref: .byte 0
 eof_size: .byte 0,0,0
-read_params: .byte 4
-read_ref: .byte 0
 read_addr: .word song
 request: .word 0
-transferred: .word 0
-close_params: .byte 1
-close_ref: .byte 0
-mark_params: .byte 2
-mark_ref: .byte 0
 mark_pos: .byte 0,0,0
  loaded_msg: .byte "NTP LOADED AND VALIDATED.",13,0
 mem_error: .byte "NOT ENOUGH FREE MAIN RAM.",13,0
@@ -3540,8 +3535,6 @@ inst_ctl: .res 32,0
 inst_mask: .res 32,0
 size_pages: .byte 1,2,4,8,16,32,64,128
 window_pages: .byte 0
-sample_end_lo: .byte 0
-sample_end_hi: .byte 0
 upload_dest: .byte 0
 pages_left: .byte 0
 tail_count: .byte 0
@@ -3829,7 +3822,6 @@ wave_send_cmd:
     rts
 wave_request: .res 7,0
 mcu_copy: .byte 0
-copy_opt_msg: .byte "MCU COPY ON.",13,0
 copy_pass_msg: .byte "MCU COPY PASS.",13,0
 copy_instrument:
     ldy upload_inst
@@ -3943,7 +3935,6 @@ score_hi: .byte 0
 file_total: .byte 0,0,0
 pattern_end_lo: .byte 0
 pattern_end_hi: .byte 0
-file_open: .byte 0
 
 needs_retarget: .byte 0
 assist_active: .byte 0
@@ -4979,8 +4970,8 @@ aux_idle_pages:.word 0
 aux_backlog:.word 0
 aux_prefetch_enabled:.byte 0
 aux_warn: .byte 13,"IIE ONLY. BANK ZERO AT ENTRY; NO AUX RAMDISKS.",13,"BANKS 1-8 MAY BE OVERWRITTEN. Y TO ENABLE: ",0
-aux_ok_msg: .byte 13,"AUX ON. CHOOSE SLOT.",13,0
-aux_disk_msg: .byte 13,"AUX OFF. DISK CACHE.",13,0
+aux_ok_msg: .byte 13,"AUX ON.",13,0
+aux_disk_msg: .byte 13,"DISK CACHE.",13,0
 aux_failed_msg: .byte "AUX BANK PROBE FAILED; USE DISK MODE.",13,0
 aux_load_msg: .byte "VERIFYING AUX PATTERNS.",13,0
 aux_requested:.byte 0
@@ -5579,8 +5570,6 @@ stream_owned: .byte 0
 stream_fault: .byte 0
 stream_crc: .res 4,0
 stream_instrument: .byte 0
-ss_index: .byte 0
-ss_left_mid: .byte 0
 ss_seq: .byte 0
 stream_error_msg: .byte "STREAM STAGE/BIND FAILED.",13,0
 ss_last_cmd: .byte 0
@@ -5637,7 +5626,6 @@ format_failure_report:
     jmp COUT
 stream_release_msg: .byte "RELEASE FAILED. R RETRY IF BUSY; ELSE RESET.",13,0
 stream_ready_msg: .byte "SDRAM DOC STREAM READY.",13,0
-stream_stage_msg: .byte "STAGING SDRAM. ESC ABORTS.",13,0
 
 ; Shared print routine saves hundreds of bytes versus per-call inline loops.
 print_z:
@@ -5680,7 +5668,7 @@ copy_retry_size: .res 3,0
 copy_retry_msg: .byte "COPY VERIFY FAILED. RESTAGING.",13,0
 copy_changed_msg: .byte "RETRY SOURCE CHANGED. STOPPED.",13,0
 juke_skip_msg: .byte "SKIP FAILED SONG. CHECK FTP GUARD.",13,0
-picker_required: .byte "CHECK MEDIA SLOT / MCU.",13,0
+picker_required: .byte "MEDIA MCU CHECK FAILED.",13,0
 picker_title: .byte "NINJAPLAY SD LIBRARY",13,"FOLDER: /",0
 picker_help: .byte 13,"U/D OR ARROWS  RETURN PLAY/OPEN",13,"J JUKE ONCE  R JUKE LOOP  N NEXT",13,"F/G PAGE  B PARENT  L RELOAD  Q QUIT",13,0
 picker_error: .byte 13,"DIR ERROR. L RELOAD / B PARENT.",13,0
@@ -6287,16 +6275,9 @@ browser_cr:
 ; Patch only known instruction operands, never scan executable bytes.
 mailbox_choose:
     PRINT mailbox_prompt
-    jsr key
-    cmp #'1'
-    bcc mb_choice_done
-    cmp #'8'
+    jsr setup_slot
     bcs mb_choice_done
-    and #7
-    asl
-    asl
-    asl
-    asl
+    stx media_display
     sta mailbox_offset
     ora #$80
     sta mb_base
@@ -6319,7 +6300,7 @@ mb_patch_write:
     cpx #mb_operands_end-mb_operands
     bcc mb_patch_loop
 mb_choice_done:
-    jmp choose
+    jmp setup_show
 mailbox_offset: .byte $30
 mailbox_valid: .byte 0
 mb_base: .byte $b0
