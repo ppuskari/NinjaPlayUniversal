@@ -98,8 +98,14 @@ returned:
     ldx saved_sp
     txs
 menu:
-    lda #12
+    lda display
+    cmp #2
+    bne :+
+    jsr $fc58
+    jmp menu_text
+:   lda #12
     jsr out
+menu_text:
     PRINT title
     lda media
     jsr digit

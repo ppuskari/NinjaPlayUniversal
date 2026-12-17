@@ -75,7 +75,7 @@ class Mem:
             if pc==0xbf00:self.call_mli()
             elif pc==0xfded:
                 self.out.append(chr(c.a&127));self.rts()
-            elif pc in (0xc300,0xfe93,0xfe89,0xfdda):self.rts()
+            elif pc in (0xc300,0xfe93,0xfe89,0xfc58,0xfdda):self.rts()
             else:c.step()
         raise AssertionError((hex(c.pc),self.keys,''.join(self.out)[-500:],self.opens,self.execs))
 def run(build,keys,**kw):return Mem(build,keys,**kw).run()
