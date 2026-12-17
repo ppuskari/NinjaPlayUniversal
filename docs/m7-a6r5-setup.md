@@ -29,7 +29,8 @@ Code size is capped at $2000-$6DFF. To recover space, remove vestigial
 ProDOS file-open flags/parameter blocks and the no-op close wrapper left
 over from the pre-direct-SD loader. The MCU snapshot and IRQ/DOC cleanup
 remain in their existing routines, and no sample or timing tables move
-relative to the fixed song/cache memory region.
+relative to the fixed song/cache memory region. Diagnostic messages were
+shortened to fit the original code boundary without reducing cache size.
 
 CI builds the actual NMOS SYS and runs the existing picker regressions plus
 option-isolation, repeat edits, toggle behavior, lowercase, cancellation,

@@ -1493,12 +1493,12 @@ sound_prompt: .byte "DOC/MB SLOT 1-7: ",0
 same_slot_msg: .byte "SLOTS MUST DIFFER.",13,0
 mailbox_missing_msg: .byte "MEDIA SLOT NOT ACTIVE.",13,0
 stale_allowed: .byte 0
-busy_msg: .byte "NO IDLE-LOOKING T1. CHECK MB IOSEL.",13,0
-stale_msg: .byte "STALE T1 OVERRIDE. NO OTHER TIMER USER.",13,0
-cleanup_msg: .byte "T1 CLEANUP TIMEOUT; IRQ DISABLED.",13,0
-alloc_msg: .byte "PRODOS IRQ ALLOCATION FAILED.",13,0
-timeout_msg: .byte "VIA IRQ TIMEOUT. CHECK SHARED/IOSEL.",13,0
-dealloc_failed_msg: .byte "IRQ DEALLOCATION FAILED. RESET REQUIRED.",13,0
+busy_msg: .byte "T1 BUSY. CHECK MB IOSEL.",13,0
+stale_msg: .byte "T1 OVERRIDE: NO OTHER TIMER USER.",13,0
+cleanup_msg: .byte "T1 CLEANUP TIMEOUT; IRQ OFF.",13,0
+alloc_msg: .byte "IRQ ALLOC FAILED.",13,0
+timeout_msg: .byte "VIA TIMEOUT. CHECK SHARED/IOSEL.",13,0
+dealloc_failed_msg: .byte "IRQ DEALLOC FAILED. RESET REQUIRED.",13,0
 playing_msg: .byte "PLAYING. ESC/S STOP, N NEXT (JUKE).",13,0
 missing: .byte "NO DOC V1 MIRROR IN SHARED MODE.",13,0
 bad_read: .byte "DOC E1 READBACK FAILED.",13,0
@@ -3492,9 +3492,9 @@ eof_size: .byte 0,0,0
 read_addr: .word song
 request: .word 0
 mark_pos: .byte 0,0,0
- loaded_msg: .byte "NTP LOADED AND VALIDATED.",13,0
-mem_error: .byte "NOT ENOUGH FREE MAIN RAM.",13,0
-format_msg: .byte "UNSUPPORTED OR DAMAGED NTP FILE.",13,0
+ loaded_msg: .byte "NTP VALIDATED.",13,0
+mem_error: .byte "MAIN RAM NOT FREE.",13,0
+format_msg: .byte "BAD/UNSUPPORTED NTP.",13,0
 io_msg: .byte "PRODOS MLI $",0
 io_code_msg: .byte " ERROR $",0
  
@@ -3524,9 +3524,9 @@ header_offset: .byte 0
 upload_inst: .byte 0
 direct_verify: .byte 0
 transport_wait: .byte 0
-verified_msg: .byte "DOC SAMPLE READBACK PASS.",13,0
-legacy_msg: .byte "LEGACY DOC: NO PHYSICAL VERIFY.",13,0
-upload_error_msg: .byte "DOC SAMPLE UPLOAD/VERIFY FAILED.",13,0
+verified_msg: .byte "DOC READBACK PASS.",13,0
+legacy_msg: .byte "LEGACY DOC: NO VERIFY.",13,0
+upload_error_msg: .byte "DOC UPLOAD/VERIFY FAILED.",13,0
 
 inst_len_lo: .res 32,0
 inst_len_hi: .res 32,0
@@ -3938,8 +3938,8 @@ pattern_end_hi: .byte 0
 
 needs_retarget: .byte 0
 assist_active: .byte 0
-retarget_required_msg: .byte "THIS SONG NEEDS DOC DIRECT A2.",13,0
-retarget_error_msg: .byte "DOC RETARGET ENABLE FAILED.",13,0
+retarget_required_msg: .byte "NEEDS DOC DIRECT A2.",13,0
+retarget_error_msg: .byte "DOC RETARGET FAILED.",13,0
 
 ; v1/v2 disk headers are normalized into the validated v0 resident
 ; representation. No file changes; mark_pos retains the original byte
@@ -4104,7 +4104,7 @@ norm_dest: .byte 0
 norm_tmp: .byte 0
 stream_required: .byte 0
 stream_track_limit: .byte 4
-stream_required_msg: .byte "STREAMED INSTRUMENT NEEDS M6C.",13,0
+stream_required_msg: .byte "STREAMING NEEDS M6C.",13,0
 
 ; Optional legacy AUX mode only: temporary pattern at $AC00 never
 ; overlaps either of the two live AUX buffers at $7000/$7400.
@@ -5305,7 +5305,7 @@ retry_identity_bad:
     PRINT copy_changed_msg
     sec
     rts
-direct_stage_msg: .byte "MCU SD LOAD AND VERIFY. ESC ABORTS.",13,0
+direct_stage_msg: .byte "MCU SD VERIFY. ESC ABORTS.",13,0
 direct_bind_attempted: .byte 0
 cleanup_tries: .byte 0
 cleanup_busy: .byte 0
@@ -5624,8 +5624,8 @@ format_failure_report:
     jsr $fdda
     lda #$8d
     jmp COUT
-stream_release_msg: .byte "RELEASE FAILED. R RETRY IF BUSY; ELSE RESET.",13,0
-stream_ready_msg: .byte "SDRAM DOC STREAM READY.",13,0
+stream_release_msg: .byte "RELEASE FAIL. R IF BUSY; ELSE RESET.",13,0
+stream_ready_msg: .byte "DOC STREAM READY.",13,0
 
 ; Shared print routine saves hundreds of bytes versus per-call inline loops.
 print_z:
@@ -5672,7 +5672,7 @@ picker_required: .byte "MEDIA MCU CHECK FAILED.",13,0
 picker_title: .byte "NINJAPLAY SD LIBRARY",13,"FOLDER: /",0
 picker_help: .byte 13,"U/D OR ARROWS  RETURN PLAY/OPEN",13,"J JUKE ONCE  R JUKE LOOP  N NEXT",13,"F/G PAGE  B PARENT  L RELOAD  Q QUIT",13,0
 picker_error: .byte 13,"DIR ERROR. L RELOAD / B PARENT.",13,0
-picker_empty: .byte "(NO NTP FILES OR FOLDERS)",13,0
+picker_empty: .byte "(NO NTP FILES/FOLDERS)",13,0
 picker_wait: .byte "READING DIRECTORY...",13,0
 picker_pathlong: .byte "PATH TOO LONG.",13,0
 chosen_msg: .byte 13,"LOADING /",0
