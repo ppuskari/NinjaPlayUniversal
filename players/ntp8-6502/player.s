@@ -206,6 +206,7 @@ picker_missing:
 play_selected:
     lda #0
     sta copy_retry_used
+    sta stage_retry_used
 play_attempt:
     jsr reset_song
     PRINT chosen_msg
@@ -1089,8 +1090,20 @@ song_unsafe:
     bne no_copy_retry
     lda copy_retry_pending
     beq no_copy_retry
-    ; Retry a complete load only after clean halt, timer deallocation,
-    ; unbind and abort. Never retry an ambiguous command or partial copy.
+    ; Both retry types require confirmed release. Escape cancels any
+    ; pending retry after cleanup; do not consume other picker keys.
+    lda KBD
+    cmp #$9b
+    bne retry_dispatch
+    bit KBDSTRB
+    lda #1
+    sta song_cancelled
+    bne no_copy_retry
+retry_dispatch:
+    lda copy_retry_pending
+    cmp #2
+    beq retry_stage
+    ; Copy failure started from a verified snapshot: preserve identity.
     inc copy_retry_used
     ldx #3
 save_retry_crc:
@@ -1105,6 +1118,18 @@ save_retry_size:
     dex
     bpl save_retry_size
     PRINT copy_retry_msg
+    lda copy_retry_used
+    jmp retry_count
+retry_stage:
+    ; No verified identity is available for a failed initial stage.
+    ; Do not replace a previously saved copy retry identity.
+    inc stage_retry_used
+    PRINT stage_retry_msg
+    lda stage_retry_used
+retry_count:
+    ora #$b0
+    jsr COUT
+    PRINT retry_suffix
     jmp play_attempt
 no_copy_retry:
     ; A song error is not a user stop. Advance only after ownership,
@@ -1478,7 +1503,7 @@ playback_started: .byte 0
 timeout: .byte 0
 cleanup_timeout: .byte 0
 allow_stale: .byte 0
-prompt: .byte 13,"NTP A6R5 SETUP",13,"L MEDIA="
+prompt: .byte 13,"NTP A6R6 SETUP",13,"L MEDIA="
 media_display: .byte "3"
     .byte " S DOC="
 sound_display: .byte "4"
@@ -5213,6 +5238,17 @@ direct_step:
     bcs direct_open_bad
     cmp #$54
     beq direct_query
+    cmp #$f2
+    bne stage_poll
+    ; stream_cmd returned carry clear: ACK matches this $3e command.
+    ; A failed stage is never played, queried or copied.
+    lda stage_retry_used
+    cmp #5
+    bcs direct_open_bad
+    lda #2
+    sta copy_retry_pending
+    bne direct_open_bad
+stage_poll:
     cmp #0
     bne direct_open_bad
     lda KBD
@@ -5661,11 +5697,14 @@ browser_len: .byte 0
 browser_pos: .byte 0
 play_finished: .byte 0
 song_cancelled: .byte 0
-copy_retry_pending: .byte 0
+copy_retry_pending: .byte 0 ; 1=copy verification, 2=stage verification
 copy_retry_used: .byte 0
+stage_retry_used: .byte 0
 copy_retry_crc: .res 4,0
 copy_retry_size: .res 3,0
-copy_retry_msg: .byte "COPY VERIFY FAILED. RESTAGING.",13,0
+copy_retry_msg: .byte "COPY VERIFY FAILED. RESTAGING ",0
+stage_retry_msg: .byte "STAGING RETRY ",0
+retry_suffix: .byte "/5",13,0
 copy_changed_msg: .byte "RETRY SOURCE CHANGED. STOPPED.",13,0
 juke_skip_msg: .byte "SKIP FAILED SONG. CHECK FTP GUARD.",13,0
 picker_required: .byte "MEDIA MCU CHECK FAILED.",13,0

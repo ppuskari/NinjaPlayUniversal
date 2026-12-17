@@ -3,7 +3,7 @@ import pathlib,sys,zlib
 import test_ntp8_file as base
 from test_ntp8_direct import DirectMemory,DirectAuxMemory
 class PickerMixin:
-    def __init__(self,program,song,stop_first=False,copy_fail=False,copy_fail_first=False,open_fail_first=False,bad_first=False,abort_busy=0,copy_fail_ack=False,retry_changed=False,bad_second=False,open_fail_all=False,flat_count=0,copy_fail_loads=0,**kw):
+    def __init__(self,program,song,stop_first=False,copy_fail=False,copy_fail_first=False,open_fail_first=False,bad_first=False,abort_busy=0,copy_fail_ack=False,retry_changed=False,bad_second=False,open_fail_all=False,flat_count=0,copy_fail_loads=0,stage_fail_on=(),stage_fail_ack=False,stage_cancel=False,copy_fail_on=(),changed_load=0,**kw):
         super().__init__(program,song,**kw)
         self.ram[0xc300]=0x60
         self.ram[0xbf98]=0xb3
@@ -15,6 +15,10 @@ class PickerMixin:
         self.stop_first=stop_first
         self.copy_fail_first=copy_fail_first;self.open_fail_first=open_fail_first
         self.copy_fail_loads=copy_fail_loads
+        self.stage_fail_on=set(stage_fail_on);self.stage_fail_ack=stage_fail_ack
+        self.stage_cancel=stage_cancel;self.stage_escape_pending=False
+        self.copy_fail_on=set(copy_fail_on);self.changed_load=changed_load
+        self.stage_fails=0
         self.abort_busy=abort_busy;self.abort_retries=0
         self.open_fail_all=open_fail_all;self.flat_count=flat_count
         self.copy_fail_ack=copy_fail_ack;self.retry_changed=retry_changed
@@ -24,6 +28,12 @@ class PickerMixin:
         if bad_first:self.files["ELYSIUM.NTP"]=b"BAD!"+song[4:]
         if bad_second:self.files["LIVININS.NTP"]=b"BAD!"+song[4:]
     def __getitem__(self,a):
+        if a==0xc000 and self.stage_escape_pending:return 0x9b
+        if a==0xc010 and self.stage_escape_pending:
+            self.stage_escape_pending=False
+            return 0
+        if a==0xc0bb and self.stage_fail_ack and self.commands and self.commands[-1]==0x3e and self.rc==0xf2:
+            return (self.seq-1)&255
         if a==0xc0bb and self.copy_fail_ack and self.commands and self.commands[-1]==0x48 and self.rc==0xf2:
             return (self.seq-1)&255
         if a==0xc000 and self.handler is not None:
@@ -35,6 +45,12 @@ class PickerMixin:
     def __setitem__(self,a,v):
         if a==0xc010 and self.handler is not None:
             self.stop_first=False
+            return
+        if a==0xc0b4 and v==0x3e and len(self.loads) in self.stage_fail_on:
+            assert self.owned and not self.scanned and not self.bound and not self.enabled and self.handler is None
+            self.commands.append(v);self.seq=(self.seq+1)&255;self.rc=0xf2
+            self.reply.clear();self.stage_fails+=1
+            if self.stage_cancel:self.stage_escape_pending=True
             return
         if a==0xc0b4 and v==0x34 and self.abort_busy:
             self.abort_busy-=1;self.abort_retries+=1
@@ -76,7 +92,7 @@ class PickerMixin:
                 self.path_armed=False
             elif v==0x48:
                 off,length,dest=self.copy_pending
-                if self.copy_fail or len(self.loads)<=self.copy_fail_loads or (self.copy_fail_first and len(self.loads)==1):self.rc=0xf2
+                if self.copy_fail or len(self.loads) in self.copy_fail_on or len(self.loads)<=self.copy_fail_loads or (self.copy_fail_first and len(self.loads)==1):self.rc=0xf2
                 else:
                     self.wave[dest:dest+length]=self.staged[off:off+length];self.rc=0x54
                 self.copy_pending=None
@@ -110,7 +126,7 @@ class PickerMixin:
                 assert int.from_bytes(self.args,'little')==1
                 name=self.path_bytes.rstrip(b'\0').decode();self.loads.append(name)
                 self.song=self.files[name];self.path_armed=False
-                if self.retry_changed and len(self.loads)==2:
+                if (self.retry_changed and len(self.loads)==2) or len(self.loads)==self.changed_load:
                     self.song=self.song[:-1]+bytes([self.song[-1]^1])
                 if self.open_fail_all or (self.open_fail_first and len(self.loads)==1):
                     self.rc=0xe7;return
@@ -167,6 +183,35 @@ for opts in (dict(open_fail_first=True),dict(bad_first=True,abort_busy=3)):
     assert recovered.mli==[0x40,0x41,0x65],recovered.mli
     assert recovered.acks>0 and recovered.abort_retries==opts.get("abort_busy",0)
 print("PASS jukebox skips open/format failure, retries explicit busy release, then plays next file")
+# A6R6: stage $3e/F2 retries are independent of sample-copy retries.
+# Every attempt releases the SDRAM snapshot before starting the same path again.
+stage5=run(["S","4",0x8d,"D",0x8d,"Q"],stage_fail_on=range(1,6),abort_busy=3)
+assert stage5.loads==["ELYSIUM.NTP"]*6 and stage5.stage_fails==5
+assert stage5.commands.count(0x34)==9 and stage5.abort_retries==3
+assert stage5.mli==[0x40,0x41,0x65] and stage5.acks>0
+assert not stage5.owned and not stage5.bound and not stage5.enabled and stage5.handler is None
+assert stage5.descriptors==m.descriptors[:len(stage5.descriptors)]
+stage_screen="\n".join(screens(stage5))
+assert all(f"STAGING RETRY {i}/5" in stage_screen for i in range(1,6)),stage_screen
+assert "STAGING RETRY 6/5" not in stage_screen
+stage6=run(["S","4",0x8d,"D",0x8d,"Q"],stage_fail_on=range(1,7))
+assert stage6.loads==["ELYSIUM.NTP"]*6 and stage6.stage_fails==6
+assert not stage6.writes and not stage6.vwrites and not stage6.descriptors
+assert stage6.commands.count(0x34)==6 and not stage6.owned and stage6.handler is None
+# Failed first track skips after six attempts; next gets its own full retry budget.
+stage_juke=run(["S","4",0x8d,"D","J","Q"],stage_fail_on=range(1,12))
+assert stage_juke.loads==["ELYSIUM.NTP"]*6+["LIVININS.NTP"]*6
+assert stage_juke.stage_fails==11 and stage_juke.acks and stage_juke.mli==[0x40,0x41,0x65]
+assert not stage_juke.owned and stage_juke.handler is None
+# Ambiguous ACK never retries; Escape pending during a failed stage cancels
+# only after release and does not consume the queued picker Q.
+for opts in (dict(stage_fail_ack=True),dict(stage_cancel=True)):
+    fail=run(["S","4",0x8d,"D",0x8d,"Q"],stage_fail_on=(1,),**opts)
+    assert fail.loads==["ELYSIUM.NTP"] and fail.stage_fails==1
+    assert not fail.writes and not fail.vwrites and not fail.owned and fail.handler is None
+    assert "STAGING RETRY " not in "\n".join(screens(fail)) or not re.search(r"STAGING RETRY [1-5]/5","\n".join(screens(fail)))
+print("PASS A6R6: five stage retries, sixth-attempt success/exhaustion, new song budget, safe release, ACK refusal and Escape")
+
 # R4: FTP/storage pressure may reject every load. Reaching EOF must leave
 # the player in the interactive picker, not automatically restart or hang.
 all_failed=run(["S","4",0x8d,"D","J","Q"],open_fail_all=True)
@@ -260,6 +305,20 @@ if song[6]==3:
     assert not fifth.owned and not fifth.bound and fifth.handler is None
     assert len(fifth.host_diag)==5,fifth.host_diag
     # Exhaust first song's budget; second song gets a fresh counter.
+    # Five failed stages do not consume any of the five sample-copy retries.
+    both=run(["M","S","4",0x8d,"D",0x8d,"Q"],stage_fail_on=range(1,6),copy_fail_on=range(6,11))
+    assert both.loads==["ELYSIUM.NTP"]*11 and both.stage_fails==5
+    assert len(both.copy_checks)==6 and both.acks
+    assert both.wave==copied.wave and both.descriptors==copied.descriptors
+    assert not both.owned and not both.bound and both.handler is None
+    both_screen="\n".join(screens(both))
+    assert all(f"COPY VERIFY FAILED. RESTAGING {i}/5" in both_screen for i in range(1,6))
+    # A stage error between copy retries must not forget the validated CRC.
+    identity=run(["M","S","4",0x8d,"D",0x8d,"Q"],copy_fail_first=True,stage_fail_on=(2,),changed_load=3)
+    assert identity.loads==["ELYSIUM.NTP"]*3 and identity.stage_fails==1
+    assert len(identity.copy_checks)==1 and not identity.descriptors and not identity.owned
+    assert "RETRY SOURCE CHANGED" in "\n".join(screens(identity))
+    print("PASS A6R6: independent copy budget and identity pin across intervening stage failure")
     skipped=run(["M","S","4",0x8d,"D","J","Q"],copy_fail_loads=6)
     assert skipped.loads==["ELYSIUM.NTP"]*6+["LIVININS.NTP"],skipped.loads
     assert skipped.acks>0 and not skipped.owned and not skipped.bound and skipped.handler is None
